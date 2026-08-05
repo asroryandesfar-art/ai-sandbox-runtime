@@ -32,7 +32,8 @@ If either layer fails, the other still holds.
 | `asr/risk.py` | deterministic weighted scorer + verdict thresholds |
 | `asr/observer.py` | `Observer` interface + `ObserveTarget` + `StraceObserver` (dev/demo) |
 | `asr/observer_ebpf.py` | `EBPFObserver`: host-side, cgroup-scoped eBPF tracepoints (production path) |
-| `asr/sandbox.py` | Docker substrate lifecycle (build + locked-down run); `observer_mode` selects whether the container command is strace-wrapped |
+| `asr/isolation.py` | `IsolationBackend` interface (start/pid/stop) every substrate implements |
+| `asr/sandbox.py` | `Sandbox`/`DockerBackend`: the `Lite`-tier `IsolationBackend` implementation (build + locked-down run); `observer_mode` selects whether the container command is strace-wrapped |
 | `asr/reporter.py` / `asr/runtime.py` / `asr/cli.py` | report assembly, orchestration, CLI |
 | `agent/harness.py` | deterministic agent that runs the scenario (no LLM) |
 
@@ -84,6 +85,22 @@ which one produced a given report.
   raises rather than silently falling back to strace if unavailable, per
   this project's fail-closed stance.
 
+## Isolation backend
+
+`asr/isolation.py`'s `IsolationBackend` protocol (`start`/`pid`/`stop`) is
+what `runtime.py`'s mediation loop actually calls on a substrate. It's
+deliberately smaller than docs/RFC-002-architecture-v2.md #5's illustrative
+`SandboxSpec`/`SandboxHandle` shape -- those are the future Runtime API's
+vocabulary (#8), sequenced after this so it can be designed against a
+stable interface instead of a guessed one (#14).
+
+`Sandbox` (`asr/sandbox.py`) already had all three methods, so it satisfies
+the protocol structurally with no rewrite; `DockerBackend = Sandbox` is an
+explicit alias giving it the name the interface uses. It's still the only
+implementation -- `GVisorBackend` (`Strong` tier) and `MicroVMBackend`
+(`Max` tier) are future work behind the same three methods, per the
+README's existing roadmap.
+
 ## Scenario gradient (deterministic verdicts)
 
 The same default-deny policy produces three different verdicts from behavior
@@ -128,7 +145,7 @@ Covered by `tests/test_scenarios.py`.
 
 ## Test layout
 
-- `tests/test_{audit,policy,permission,provenance,risk,mediator,observer,observer_ebpf,sandbox_config}.py`
+- `tests/test_{audit,policy,permission,provenance,risk,mediator,observer,observer_ebpf,sandbox_config,isolation}.py`
   — pure unit tests (no Docker, no BPF privilege required).
 - `tests/test_e2e.py` — offline end-to-end (no Docker), always green.
 - `tests/test_sandbox.py`, `tests/test_e2e_live.py` — integration tests,

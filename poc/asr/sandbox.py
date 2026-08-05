@@ -22,6 +22,15 @@ the two Observer implementations in asr/observer.py / asr/observer_ebpf.py:
 
 The runtime communicates with the agent over the container's stdin/stdout
 (JSON-RPC) regardless of observer mode.
+
+``Sandbox`` is this module's implementation of the ``IsolationBackend``
+protocol (asr/isolation.py) -- structurally, no changes were needed for it
+to satisfy that interface, since start()/pid()/stop() already existed.
+``DockerBackend`` is an explicit alias for the same class, matching the
+name docs/RFC-002-architecture-v2.md #5 uses for it: the `Lite`-tier
+implementation, not a trust boundary, interchangeable with `Strong`
+(gVisor) and `Max` (microVM) backends added later behind the same
+interface.
 """
 
 from __future__ import annotations
@@ -154,3 +163,8 @@ class Sandbox:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
         return self.proc.returncode if self.proc.returncode is not None else 0
+
+
+# The IsolationBackend interface's name for this class -- see the module
+# docstring and asr/isolation.py.
+DockerBackend = Sandbox

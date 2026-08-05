@@ -7,10 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Implements the first item of RFC-002's sequencing (docs/RFC-002-architecture-v2.md
-#14): separating observation from enforcement by adding a production-path
-eBPF observer alongside the existing strace observer, behind a shared
-interface.
+Implements the first two items of RFC-002's sequencing
+(docs/RFC-002-architecture-v2.md #14): separating observation from
+enforcement (a production-path eBPF observer alongside the existing
+strace observer, behind a shared interface), then defining the
+isolation-backend interface the observer split was a prerequisite for.
 
 ### Added
 - `Observer` protocol + `ObserveTarget` (`asr/observer.py`); `StraceObserver`
@@ -27,12 +28,18 @@ interface.
   behavior); `security.json` reports now include `observer_mode`.
 - `Sandbox.pid()` and `SandboxConfig.observer_mode` so the container command
   omits the strace wrapper in eBPF mode.
+- `IsolationBackend` protocol (`asr/isolation.py`): the minimal
+  start/pid/stop contract `runtime.py`'s mediation loop actually calls.
+  `DockerBackend = Sandbox` is an explicit alias -- no rewrite needed,
+  `Sandbox` already satisfied it structurally. Only implementation so far;
+  unblocks `GVisorBackend`/`MicroVMBackend` later without one.
 
 ### Test coverage
-- 104 unit tests (was 71): observer protocol/StraceObserver, EBPFObserver's
+- 108 unit tests (was 71): observer protocol/StraceObserver, EBPFObserver's
   capability detection / cgroup resolution / event-decode logic (including
   the connect() network-byte-order round trip) with real bcc bindings where
-  available, and sandbox command construction for both observer modes.
+  available, sandbox command construction for both observer modes, and
+  IsolationBackend structural conformance.
 - 9 integration tests (was 8): added `test_e2e_live_ebpf.py`, mirroring the
   strace live E2E test's assertions under `observer_mode="ebpf"` to prove
   behavioral parity.
