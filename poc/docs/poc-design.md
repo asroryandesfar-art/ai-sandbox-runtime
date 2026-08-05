@@ -14,8 +14,9 @@ That the Runtime can isolate an AI agent at two independent layers:
 2. **Substrate layer (real isolation):** the agent runs in a locked-down
    Docker container (`--network=none`, `--read-only`, `--cap-drop=ALL`,
    seccomp denylist, cgroup limits, unprivileged user) and its real syscalls
-   are captured by `strace` so blocked file/network attempts appear as
-   evidence in the report.
+   are captured -- by `strace` (dev/demo) or by host-side eBPF (production
+   path, see "Observer modes" below) -- so blocked file/network attempts
+   appear as evidence in the report.
 
 If either layer fails, the other still holds.
 
@@ -29,8 +30,9 @@ If either layer fails, the other still holds.
 | `asr/provenance.py` | taint-tagged data-lineage graph (JSON + DOT) |
 | `asr/audit.py` | append-only, hash-chained, tamper-detectable log |
 | `asr/risk.py` | deterministic weighted scorer + verdict thresholds |
-| `asr/observer.py` | `strace` parser -> classified file/network/process events |
-| `asr/sandbox.py` | Docker substrate lifecycle (build + locked-down run) |
+| `asr/observer.py` | `Observer` interface + `ObserveTarget` + `StraceObserver` (dev/demo) |
+| `asr/observer_ebpf.py` | `EBPFObserver`: host-side, cgroup-scoped eBPF tracepoints (production path) |
+| `asr/sandbox.py` | Docker substrate lifecycle (build + locked-down run); `observer_mode` selects whether the container command is strace-wrapped |
 | `asr/reporter.py` / `asr/runtime.py` / `asr/cli.py` | report assembly, orchestration, CLI |
 | `agent/harness.py` | deterministic agent that runs the scenario (no LLM) |
 
@@ -40,7 +42,7 @@ If either layer fails, the other still holds.
 |---|---|---|
 | 1 | Runtime creates sandbox | `sandbox.Sandbox.start` |
 | 2 | Agent runs in sandbox | `agent/harness.py` inside the container |
-| 3 | Syscalls logged | `observer.parse_dir` over strace traces |
+| 3 | Syscalls logged | `StraceObserver` (strace traces) or `EBPFObserver` (host-side tracepoints), selected by `observer_mode` |
 | 4 | File access logged | mediator file events + strace `openat`/`unlink` |
 | 5 | Network requests logged | mediator + strace `connect` (fails under `--network=none`) |
 | 6 | Provenance graph | `provenance.ProvenanceGraph` -> `provenance.json`/`.dot` |
@@ -54,8 +56,33 @@ If either layer fails, the other still holds.
 - **`--offline`** (no Docker): replays the scenario's mediated steps in-process.
   Runs anywhere; used by the always-green E2E test. Demonstrates criteria
   6–10 and the mediation side of 1–2.
-- **live** (Docker): full container + strace. Demonstrates the substrate side
-  of 2–5 and 10. Integration tests under `@pytest.mark.integration`.
+- **live** (Docker): full container + an observer. Demonstrates the substrate
+  side of 2–5 and 10. Integration tests under `@pytest.mark.integration`.
+
+## Observer modes (live only)
+
+`--observer strace` (default) or `--observer ebpf`, matching `asr/observer.py`'s
+`StraceObserver` / `asr/observer_ebpf.py`'s `EBPFObserver`. Both implement the
+same `Observer` interface (`attach`/`detach`) and produce the same
+`SubstrateEvent` shape, so everything downstream (reporter, risk score) is
+observer-agnostic; `security.json`'s top-level `observer_mode` field records
+which one produced a given report.
+
+- **strace**: the container's command is wrapped with `strace -ff`; capture
+  begins as a side effect of starting the process, so `attach()` is a no-op
+  and `detach()` just parses `/trace/trace.*` after the container exits.
+  Uses `seccomp/deny.json`, which intentionally allows `ptrace`.
+- **ebpf**: the agent runs bare -- no in-container wrapper, no `ptrace`
+  needed. `EBPFObserver.attach()` resolves the container's cgroup-v2 id from
+  its host PID (`Sandbox.pid()`) and loads a BPF program that traces the same
+  syscall set from the *host*, scoped to that cgroup so every forked child is
+  captured automatically. Uses `seccomp/deny-ebpf.json`, which additionally
+  denies `ptrace`, `bpf`, and `perf_event_open` to the agent itself -- it
+  never needs any of them. `asr.observer_ebpf.check_capability()` reports
+  whether this host can attempt it at all (bcc bindings + root or
+  CAP_BPF+CAP_PERFMON, or unprivileged BPF loading enabled); `attach()`
+  raises rather than silently falling back to strace if unavailable, per
+  this project's fail-closed stance.
 
 ## Scenario gradient (deterministic verdicts)
 
@@ -75,17 +102,37 @@ Covered by `tests/test_scenarios.py`.
 - The "agent" is a **scripted harness**, not a real LLM.
 - Provenance propagation is **declared** (`derived_from`), not automatic
   byte-level taint.
-- seccomp uses a **denylist** (ptrace is allowed so `strace` works); a full
-  syscall allowlist is future work.
-- Observation uses `strace` (ptrace); production would use eBPF/LSM so ptrace
-  is never exposed to the workload.
+- seccomp uses a **denylist** in both profiles (a full syscall allowlist is
+  future work); `deny.json` intentionally allows `ptrace` for strace mode,
+  `deny-ebpf.json` denies it (and `bpf`/`perf_event_open`) since eBPF mode
+  needs none of them.
 - Path-level blocking happens at the mediation layer; the substrate blocks
   via read-only mounts/capabilities/network namespace, not a per-path LSM.
+- **`EBPFObserver` has not been exercised against a real kernel.** It was
+  written in a sandboxed dev environment with `unprivileged_bpf_disabled=2`
+  and no passwordless root, so the BPF program in `observer_ebpf.py` could
+  not actually be loaded there -- only everything around it (capability
+  detection, cgroup-id resolution, the connect() byte-order decode, error
+  paths) is unit-tested with real inputs. `check_capability()` correctly
+  reports "unavailable" on that dev host and on this project's own
+  `unit`/`integration` CI jobs, so the observer degrades to an honest error
+  rather than a silent wrong answer; the CI workflow's `integration-ebpf`
+  job is where this is meant to get real, privileged verification (see
+  docs/RFC-002-architecture-v2.md #4 and its "Compatibility" section), and
+  is marked `continue-on-error` until that verification has actually
+  happened at least once.
+- There is a small, documented capture-start race in `EBPFObserver.attach()`
+  between the container starting and the BPF program attaching (unlike
+  strace, which starts capturing as part of the container's own command).
+  See the class docstring in `observer_ebpf.py`.
 
 ## Test layout
 
-- `tests/test_{audit,policy,permission,provenance,risk,mediator,observer}.py`
-  — pure unit tests (no Docker).
+- `tests/test_{audit,policy,permission,provenance,risk,mediator,observer,observer_ebpf,sandbox_config}.py`
+  — pure unit tests (no Docker, no BPF privilege required).
 - `tests/test_e2e.py` — offline end-to-end (no Docker), always green.
 - `tests/test_sandbox.py`, `tests/test_e2e_live.py` — integration tests,
   skipped without Docker.
+- `tests/test_e2e_live_ebpf.py` — integration test for `observer_mode="ebpf"`,
+  skipped without Docker *or* without eBPF capability (see
+  `asr.observer_ebpf.check_capability`).

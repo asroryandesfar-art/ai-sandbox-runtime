@@ -5,6 +5,46 @@ All notable changes to AI Sandbox Runtime are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Implements the first item of RFC-002's sequencing (docs/RFC-002-architecture-v2.md
+#14): separating observation from enforcement by adding a production-path
+eBPF observer alongside the existing strace observer, behind a shared
+interface.
+
+### Added
+- `Observer` protocol + `ObserveTarget` (`asr/observer.py`); `StraceObserver`
+  wraps the existing strace parsing behind it, unchanged behavior.
+- `EBPFObserver` (`asr/observer_ebpf.py`): host-side, cgroup-scoped eBPF
+  tracepoints tracing the same syscall set the strace observer classifies,
+  including connect() destination decoding. Capability-checked
+  (`check_capability()`) and fails closed -- it raises rather than silently
+  falling back to strace when unavailable.
+- `seccomp/deny-ebpf.json`: denies `ptrace` (plus `bpf`/`perf_event_open`)
+  for use with `observer_mode="ebpf"`, closing the ptrace weakness
+  `deny.json`'s own comment documented from the start.
+- `--observer {strace,ebpf}` CLI flag (default `strace`, unchanged
+  behavior); `security.json` reports now include `observer_mode`.
+- `Sandbox.pid()` and `SandboxConfig.observer_mode` so the container command
+  omits the strace wrapper in eBPF mode.
+
+### Test coverage
+- 104 unit tests (was 71): observer protocol/StraceObserver, EBPFObserver's
+  capability detection / cgroup resolution / event-decode logic (including
+  the connect() network-byte-order round trip) with real bcc bindings where
+  available, and sandbox command construction for both observer modes.
+- 9 integration tests (was 8): added `test_e2e_live_ebpf.py`, mirroring the
+  strace live E2E test's assertions under `observer_mode="ebpf"` to prove
+  behavioral parity.
+
+### Known limitation
+- `EBPFObserver`'s BPF program has not been loaded against a real kernel
+  yet -- see poc/docs/poc-design.md's "Honest limitations" and the new
+  `integration-ebpf` CI job (`continue-on-error` until it's been observed
+  passing at least once). Everything around it (capability detection,
+  cgroup-id resolution, decode logic) is tested with real inputs; the
+  kernel-side tracepoint program itself is not.
+
 ## [v0.1.0-poc] - PoC
 
 First proof of concept. Proves the runtime can isolate an AI agent at two
