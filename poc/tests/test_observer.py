@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from asr.observer import parse_dir, parse_text, summarize
+from asr.observer import ObserveTarget, StraceObserver, parse_dir, parse_text, summarize
 from fixtures.strace_sample import SAMPLE
 
 
@@ -70,3 +70,47 @@ def test_summarize_counts_categories_and_blocks():
     assert s["by_category"]["file"] >= 2
     assert s["blocked_by_errno"].get("EACCES") == 1
     assert s["blocked_by_errno"].get("ENETUNREACH") == 1
+
+
+# --- StraceObserver: same parsing, behind the Observer interface ---
+
+
+def test_strace_observer_detach_parses_trace_dir(tmp_path):
+    (tmp_path / "111").write_text(
+        'openat(AT_FDCWD, "/etc/shadow", O_RDONLY) = -1 EACCES (Permission denied)\n'
+    )
+    observer = StraceObserver()
+    observer.attach(ObserveTarget(trace_dir=tmp_path))
+    events = observer.detach()
+    assert len(events) == 1
+    assert events[0].target == "/etc/shadow"
+    assert events[0].result == "EACCES"
+
+
+def test_strace_observer_attach_is_a_no_op():
+    # attach() must not touch the filesystem or raise even for a directory
+    # that doesn't exist yet -- capture already happened inside the
+    # container by the time StraceObserver is involved.
+    observer = StraceObserver()
+    observer.attach(ObserveTarget(trace_dir="/does/not/exist"))  # no raise
+
+
+def test_strace_observer_detach_without_attach_returns_empty():
+    assert StraceObserver().detach() == []
+
+
+def test_strace_observer_detach_without_trace_dir_returns_empty():
+    observer = StraceObserver()
+    observer.attach(ObserveTarget(pid=123))  # no trace_dir set
+    assert observer.detach() == []
+
+
+def test_observe_target_defaults_to_none():
+    target = ObserveTarget()
+    assert target.pid is None
+    assert target.trace_dir is None
+
+
+def test_observe_target_coerces_trace_dir_to_path():
+    target = ObserveTarget(trace_dir="some/dir")
+    assert target.trace_dir == Path("some/dir")

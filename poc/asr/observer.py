@@ -1,4 +1,4 @@
-"""Strace observer: parses strace output into normalized substrate events.
+"""Substrate observers: turn OS-level evidence into normalized SubstrateEvents.
 
 Classifies syscalls into three categories:
 
@@ -9,12 +9,27 @@ Classifies syscalls into three categories:
 The result of each call is captured (an errno like ``EACCES`` / ``ENETUNREACH``
 on failure, or ``OK`` on success) so the report can show which substrate
 operations were actually blocked.
+
+Two observer implementations exist, sharing the ``Observer`` interface below:
+
+  - ``StraceObserver``: parses the strace output already captured inside the
+    container by ``sandbox.py``. ptrace-based, dev/demo only -- see
+    docs/RFC-002-architecture-v2.md #4 for why this is not the production
+    mechanism (overhead, TOCTOU, and it cannot itself be an enforcement
+    boundary).
+  - ``EBPFObserver`` (asr/observer_ebpf.py): host-side eBPF tracepoints
+    scoped to the traced process's cgroup. Production default once a host
+    has the required kernel privilege; see check_capability() there.
+
+Both produce the same ``SubstrateEvent`` shape, so callers (runtime.py,
+reporter.py) are observer-agnostic.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Protocol
 
 from .schemas import SubstrateEvent
 
@@ -113,3 +128,59 @@ def summarize(events: list[SubstrateEvent]) -> dict:
         "blocked_by_errno": blocked,
         "samples": [e.to_dict() for e in events[:25]],
     }
+
+
+class ObserveTarget:
+    """What an observer needs to know about the process it is watching.
+
+    Different observers need different things: StraceObserver only needs
+    the directory strace already wrote to (capture began when the
+    container's command was constructed, see sandbox.py); EBPFObserver
+    needs the host-visible root PID of the traced process so it can scope
+    kernel tracepoints to that process's cgroup. Both fields are optional
+    so one ObserveTarget instance works for either.
+    """
+
+    __slots__ = ("pid", "trace_dir")
+
+    def __init__(self, pid: int | None = None, trace_dir: str | Path | None = None) -> None:
+        self.pid = pid
+        self.trace_dir = Path(trace_dir) if trace_dir is not None else None
+
+
+class Observer(Protocol):
+    """Common interface for substrate observers (strace, eBPF, ...).
+
+    ``attach`` begins observation. For observers whose capture already
+    started as a side effect of launching the traced process (strace, which
+    is baked into the container's command), this is a no-op that just
+    records the target for ``detach``. ``detach`` stops observation and
+    returns everything captured.
+    """
+
+    def attach(self, target: ObserveTarget) -> None: ...
+
+    def detach(self) -> list[SubstrateEvent]: ...
+
+
+class StraceObserver:
+    """Observer backed by strace output captured inside the container.
+
+    Dev/demo mechanism only. See the module docstring and
+    docs/RFC-002-architecture-v2.md #4 for why production uses
+    EBPFObserver instead.
+    """
+
+    def __init__(self) -> None:
+        self._target: ObserveTarget | None = None
+
+    def attach(self, target: ObserveTarget) -> None:
+        # Tracing already began: sandbox.py wraps the container's command
+        # with `strace -ff -o /trace/trace` when observer_mode="strace".
+        # There is nothing to start here.
+        self._target = target
+
+    def detach(self) -> list[SubstrateEvent]:
+        if self._target is None or self._target.trace_dir is None:
+            return []
+        return parse_dir(self._target.trace_dir)
