@@ -16,6 +16,7 @@ container's stdin/stdout (JSON-RPC).
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -96,6 +97,15 @@ class Sandbox:
         return args
 
     def start(self) -> subprocess.Popen:
+        # The container runs as an unprivileged uid (1000); the bind-mounted
+        # trace dir is owned by the host user, so we must make it world-writable
+        # for strace to write /trace/trace.<pid> and the stderr redirect target.
+        self.cfg.trace_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.cfg.trace_dir, 0o777)
+        except OSError:
+            pass  # best-effort; the host may not permit chmod
+
         self.proc = subprocess.Popen(
             self._run_args(),
             stdin=subprocess.PIPE,
