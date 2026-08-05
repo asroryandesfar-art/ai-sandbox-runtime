@@ -153,6 +153,13 @@ def run_live(
 
     substrate_events = parse_dir(trace_dir)
 
+    # Surface container stderr for CI/debugging if the harness wrote any
+    # (e.g. import errors). Persisted by the entrypoint to /trace/container.stderr.
+    container_stderr = ""
+    stderr_file = Path(trace_dir) / "container.stderr"
+    if stderr_file.exists():
+        container_stderr = stderr_file.read_text(errors="replace")[-2000:]
+
     report = build_report(
         scenario_name=scenario.get("name", "unknown"),
         scenario_description=scenario.get("description", ""),
@@ -165,5 +172,6 @@ def run_live(
         verdict_thresholds=policy.verdict_thresholds,
         mode="live",
     )
+    report["debug"] = {"container_stderr": container_stderr}
     paths = write_report(out_dir, report, audit, provenance)
     return RunResult(report=report, paths=paths)

@@ -12,6 +12,9 @@ test:
 unit:
 	$(PYTHON) -m pytest -m "not integration"
 
+integration:
+	$(PYTHON) -m pytest -m "integration" -v
+
 demo:
 	@$(PYTHON) scripts/demo.py
 

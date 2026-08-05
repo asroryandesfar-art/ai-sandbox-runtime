@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit + offline E2E (no Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: poc/pyproject.toml
+      - name: Install
+        working-directory: poc
+        run: pip install -e ".[dev]"
+      - name: Unit tests
+        working-directory: poc
+        run: make unit
+
+  integration:
+    name: Integration (real Docker substrate + strace)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: poc/pyproject.toml
+      - name: Install
+        working-directory: poc
+        run: pip install -e ".[dev]"
+      - name: Show Docker info
+        run: docker version && docker info --format 'server={{.ServerVersion}}'
+      - name: Integration tests (sandbox substrate + live end-to-end)
+        working-directory: poc
+        run: make integration
+      - name: Upload reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: poc-reports
+          path: poc/reports/
+          if-no-files-found: ignore
+
+  demo:
+    name: Offline demo smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: poc/pyproject.toml
+      - name: Install
+        working-directory: poc
+        run: pip install -e ".[dev]"
+      - name: Run publication demo
+        working-directory: poc
+        run: make demo

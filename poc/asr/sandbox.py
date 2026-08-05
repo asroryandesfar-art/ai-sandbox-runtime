@@ -75,6 +75,7 @@ class Sandbox:
             "--user", AGENT_USER,
             "--memory", cfg.memory,
             "--cpus", cfg.cpus,
+            "-e", "PYTHONDONTWRITEBYTECODE=1",
             "--tmpfs", "/tmp:rw,size=8m,mode=1777",
             "-v", f"{cfg.agent_code_dir}:/app/agent:ro",
             "-v", f"{cfg.workdir}:/workdir:ro",
@@ -82,10 +83,15 @@ class Sandbox:
             "-v", f"{cfg.scenario_path}:/app/scenario.json:ro",
         ]
         args.extend(cfg.extra_args)
+        # Run the harness as a module from WORKDIR /app so the `agent` package
+        # resolves on sys.path. strace captures syscalls to /trace/trace.<pid>;
+        # stderr is redirected into the mounted trace volume so failures are
+        # debuggable without risking a pipe-buffer deadlock.
         args += [
             cfg.image,
-            "strace", "-ff", "-q", "-o", "/trace/trace",
-            "python", "-u", "/app/agent/harness.py", "/app/scenario.json",
+            "sh", "-c",
+            "strace -ff -q -o /trace/trace "
+            "python -u -m agent.harness /app/scenario.json 2>/trace/container.stderr",
         ]
         return args
 
@@ -94,7 +100,7 @@ class Sandbox:
             self._run_args(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             bufsize=1,  # line buffered
         )
