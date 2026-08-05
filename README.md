@@ -4,8 +4,8 @@
 
 ![license](https://img.shields.io/badge/license-Apache--2.0-blue)
 ![python](https://img.shields.io/badge/python-3.11%2B-blue)
+![CI](https://github.com/asroryandesfar-art/ai-sandbox-runtime/actions/workflows/ci.yml/badge.svg)
 ![status](https://img.shields.io/badge/status-PoC%20v0.1.0-orange)
-![tests](https://img.shields.io/badge/tests-71%20pass%20%2F%208%20skip-green)
 
 > Status: **PoC v0.1.0.** The design (RFC v1) is complete and a proof of concept
 > exists in [`poc/`](poc/). The PoC proves the runtime isolates an AI agent at
