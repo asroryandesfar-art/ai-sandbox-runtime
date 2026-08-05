@@ -503,6 +503,10 @@ policy engine, isolation strategy, provenance design, and roadmap are
 specified in:
 
 - `DESIGN.md` — AI Sandbox Runtime Design Document v1.0 (RFC)
+- [`docs/RFC-002-architecture-v2.md`](docs/RFC-002-architecture-v2.md) —
+  Architecture v2: observer/enforcement separation, isolation backend
+  interface, provenance and policy standards, runtime API, SDK strategy,
+  extensibility, and an updated threat model. Draft, open for comment.
 
 The design document is the source of truth for this README. Where the two
 disagree, the design document takes precedence. Both are open for comment.
