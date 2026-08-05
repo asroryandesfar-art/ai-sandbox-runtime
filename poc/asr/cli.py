@@ -26,6 +26,13 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--seccomp", default=None, help="seccomp profile JSON (live mode)")
     run.add_argument("--memory", default="256m")
     run.add_argument("--cpus", default="0.5")
+    run.add_argument(
+        "--observer",
+        choices=["strace", "ebpf"],
+        default="strace",
+        help="substrate observer for live mode (default: strace; "
+        "ebpf requires host BPF privilege, see docs/RFC-002-architecture-v2.md #4)",
+    )
     return p
 
 
@@ -40,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("error: Docker is required for live mode. Use --offline for the in-process demo.", file=sys.stderr)
                 return 2
             root = Path(__file__).resolve().parent.parent
+            default_seccomp = "deny-ebpf.json" if args.observer == "ebpf" else "deny.json"
             result = run_live(
                 policy_path=args.policy,
                 scenario_path=args.scenario,
@@ -47,15 +55,17 @@ def main(argv: list[str] | None = None) -> int:
                 out_dir=args.out,
                 agent_code_dir=args.agent_code or (root / "agent"),
                 trace_dir=args.trace_dir or (root / "reports" / "trace"),
-                seccomp_profile=args.seccomp or (root / "seccomp" / "deny.json"),
+                seccomp_profile=args.seccomp or (root / "seccomp" / default_seccomp),
                 memory=args.memory,
                 cpus=args.cpus,
+                observer_mode=args.observer,
             )
 
         r = result.report
         print(json.dumps({
             "scenario": r["scenario"],
             "mode": r["mode"],
+            "observer_mode": r.get("observer_mode"),
             "verdict": r["risk"]["verdict"],
             "risk_score": r["risk"]["score"],
             "allowed": r["summary"]["allowed"],

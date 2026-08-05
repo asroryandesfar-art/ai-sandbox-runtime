@@ -9,9 +9,19 @@ Docker is used ONLY as the isolation substrate. The container is started with:
   --user 1000:1000          unprivileged user
   --tmpfs /tmp              the only writable scratch (besides /trace)
 
-The agent process is wrapped in `strace -ff -o /trace/...` so every syscall is
-captured for the observer. The runtime communicates with the agent over the
-container's stdin/stdout (JSON-RPC).
+Two observer modes select how the agent's syscalls are captured, matching
+the two Observer implementations in asr/observer.py / asr/observer_ebpf.py:
+
+  - ``observer_mode="strace"`` (default): the agent process is wrapped in
+    `strace -ff -o /trace/...` inside the container, so every syscall is
+    captured for StraceObserver to parse after the container exits.
+  - ``observer_mode="ebpf"``: the agent runs bare (no strace wrapper) --
+    capture happens from the host via EBPFObserver, attached after
+    start() using pid(). Use seccomp/deny-ebpf.json with this mode; it
+    denies ptrace, which the agent no longer needs to be traceable.
+
+The runtime communicates with the agent over the container's stdin/stdout
+(JSON-RPC) regardless of observer mode.
 """
 
 from __future__ import annotations
@@ -53,6 +63,7 @@ class SandboxConfig:
     seccomp_profile: Path | None = None
     image: str = IMAGE_TAG
     extra_args: list[str] = field(default_factory=list)
+    observer_mode: str = "strace"  # "strace" | "ebpf" -- see module docstring
 
 
 class Sandbox:
@@ -85,16 +96,33 @@ class Sandbox:
         ]
         args.extend(cfg.extra_args)
         # Run the harness as a module from WORKDIR /app so the `agent` package
-        # resolves on sys.path. strace captures syscalls to /trace/trace.<pid>;
-        # stderr is redirected into the mounted trace volume so failures are
-        # debuggable without risking a pipe-buffer deadlock.
-        args += [
-            cfg.image,
-            "sh", "-c",
-            "strace -ff -q -o /trace/trace "
-            "python -u -m agent.harness /app/scenario.json 2>/trace/container.stderr",
-        ]
+        # resolves on sys.path. stderr is redirected into the mounted trace
+        # volume so failures are debuggable without risking a pipe-buffer
+        # deadlock, regardless of observer mode.
+        harness_cmd = "python -u -m agent.harness /app/scenario.json 2>/trace/container.stderr"
+        if cfg.observer_mode == "strace":
+            # strace captures syscalls to /trace/trace.<pid> for
+            # StraceObserver to parse after the container exits.
+            harness_cmd = f"strace -ff -q -o /trace/trace {harness_cmd}"
+        elif cfg.observer_mode != "ebpf":
+            raise ValueError(f"unknown observer_mode: {cfg.observer_mode!r}")
+        # observer_mode="ebpf": no in-container wrapper -- EBPFObserver
+        # attaches from the host after start(), scoped to this container's
+        # cgroup (see Sandbox.pid() and observer_ebpf.cgroup_id_for_pid()).
+        args += [cfg.image, "sh", "-c", harness_cmd]
         return args
+
+    def pid(self) -> int:
+        """Host-visible root PID of the running container's init process.
+
+        Used by observer_mode="ebpf" to resolve the container's cgroup
+        (see observer_ebpf.cgroup_id_for_pid). Only meaningful after
+        start() and before stop().
+        """
+        cp = _run(["docker", "inspect", "--format", "{{.State.Pid}}", self.name])
+        if cp.returncode != 0:
+            raise RuntimeError(f"docker inspect failed for {self.name}:\n{cp.stderr}")
+        return int(cp.stdout.strip())
 
     def start(self) -> subprocess.Popen:
         # The container runs as an unprivileged uid (1000); the bind-mounted

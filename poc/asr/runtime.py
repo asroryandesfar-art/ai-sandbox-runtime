@@ -8,8 +8,9 @@ Two execution modes:
     anywhere (used by the unit-testable E2E test and by ``--offline``).
 
   - ``live``: starts the real locked-down Docker sandbox, drives the agent
-    harness over stdio JSON-RPC, and parses the strace trace for substrate
-    evidence. Requires Docker.
+    harness over stdio JSON-RPC, and collects substrate evidence via the
+    selected observer (``observer_mode="strace"`` by default, or "ebpf" --
+    see asr/observer.py and asr/observer_ebpf.py). Requires Docker.
 """
 
 from __future__ import annotations
@@ -21,12 +22,22 @@ from typing import Any
 
 from .audit import AuditLog
 from .mediator import Mediator
-from .observer import parse_dir
+from .observer import Observer, ObserveTarget, StraceObserver
 from .policy import Policy
 from .provenance import ProvenanceGraph
 from .reporter import build_report, write_report
-from .schemas import ToolRequest
 from .sandbox import Sandbox, SandboxConfig
+from .schemas import ToolRequest
+
+
+def _make_observer(observer_mode: str) -> Observer:
+    if observer_mode == "strace":
+        return StraceObserver()
+    if observer_mode == "ebpf":
+        from .observer_ebpf import EBPFObserver  # lazy: only needed for this mode
+
+        return EBPFObserver()
+    raise ValueError(f"unknown observer_mode: {observer_mode!r}")
 
 
 @dataclass
@@ -104,6 +115,7 @@ def run_live(
     seccomp_profile: str | Path,
     memory: str = "256m",
     cpus: str = "0.5",
+    observer_mode: str = "strace",
 ) -> RunResult:
     policy = Policy.from_file(policy_path)
     scenario = _load_scenario(scenario_path)
@@ -121,11 +133,20 @@ def run_live(
         seccomp_profile=Path(seccomp_profile),
         memory=memory,
         cpus=cpus,
+        observer_mode=observer_mode,
     )
     sandbox = Sandbox(cfg)
+    observer = _make_observer(observer_mode)
     proc = sandbox.start()
     harness_trace: list[dict] = []
     try:
+        # eBPF must attach while the process is alive (there is no post-hoc
+        # log to read, unlike strace); strace's "attach" is a no-op since
+        # capture already began as part of the command start() launched.
+        # Attaching inside the try block means a failure here (e.g. eBPF
+        # unavailable) still runs the `finally` below and doesn't leak the
+        # container.
+        observer.attach(ObserveTarget(pid=sandbox.pid() if observer_mode == "ebpf" else None, trace_dir=trace_dir))
         assert proc.stdout is not None and proc.stdin is not None
         while True:
             line = proc.stdout.readline()
@@ -151,7 +172,7 @@ def run_live(
     finally:
         sandbox.stop()
 
-    substrate_events = parse_dir(trace_dir)
+    substrate_events = observer.detach()
 
     # Surface container stderr for CI/debugging if the harness wrote any
     # (e.g. import errors). Persisted by the entrypoint to /trace/container.stderr.
@@ -171,6 +192,7 @@ def run_live(
         risk_weights=policy.risk_weights,
         verdict_thresholds=policy.verdict_thresholds,
         mode="live",
+        observer_mode=observer_mode,
     )
     report["debug"] = {"container_stderr": container_stderr}
     paths = write_report(out_dir, report, audit, provenance)

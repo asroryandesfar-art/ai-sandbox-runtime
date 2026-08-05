@@ -6,11 +6,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+from . import risk as risk_mod
 from .audit import AuditLog
 from .mediator import Mediator
 from .observer import SubstrateEvent, summarize
 from .provenance import ProvenanceGraph
-from . import risk as risk_mod
 
 
 def build_report(
@@ -25,6 +25,7 @@ def build_report(
     risk_weights: dict[str, int] | None = None,
     verdict_thresholds: dict[str, int] | None = None,
     mode: str = "live",
+    observer_mode: str | None = None,
 ) -> dict[str, Any]:
     events = [e.to_dict() for e in mediator.events]
     risk_result = risk_mod.score(events, risk_weights, verdict_thresholds)
@@ -37,6 +38,7 @@ def build_report(
         "scenario": scenario_name,
         "description": scenario_description,
         "mode": mode,
+        "observer_mode": observer_mode,
         "summary": {
             "mediated_events": len(events),
             "allowed": allowed,
