@@ -59,6 +59,43 @@ jobs:
           path: poc/reports/
           if-no-files-found: ignore
 
+  integration-ebpf:
+    name: Integration (eBPF observer, privileged)
+    runs-on: ubuntu-latest
+    # This job is new and unverified end-to-end: the BPF program in
+    # asr/observer_ebpf.py could not be loaded/tested from the sandboxed
+    # dev environment it was written in (no root, unprivileged_bpf_disabled
+    # locked at 2 -- see docs/RFC-002-architecture-v2.md #4). Its own test
+    # (test_e2e_live_ebpf.py) skips cleanly if this runner can't provide
+    # BPF privilege, so a red run here means an actual bug, not a missing
+    # capability -- but until that's been observed passing at least once,
+    # don't let it block merges.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install bcc (system package -- not pip-installable, tied to system python3)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bpfcc-tools python3-bpfcc
+      - name: Install project against system python3 (so it can see bcc)
+        working-directory: poc
+        run: sudo python3 -m pip install --break-system-packages -e ".[dev]"
+      - name: Show Docker info
+        run: docker version && docker info --format 'server={{.ServerVersion}}'
+      - name: eBPF capability on this runner
+        run: python3 -c "from asr.observer_ebpf import check_capability; print(check_capability())"
+        working-directory: poc
+      - name: eBPF integration tests (root needed to load BPF programs)
+        working-directory: poc
+        run: sudo python3 -m pytest -k ebpf -m integration -v
+      - name: Upload reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: poc-reports-ebpf
+          path: poc/reports/
+          if-no-files-found: ignore
+
   demo:
     name: Offline demo smoke
     runs-on: ubuntu-latest
