@@ -1,0 +1,97 @@
+"""End-to-end PoC test (offline mode — no Docker required).
+
+Exercises the full mediation -> provenance -> risk -> report pipeline against
+the `compromised` scenario and asserts the ten PoC acceptance criteria at the
+mediation layer.
+
+The live (Docker) E2E test lives in test_e2e_live.py and verifies the
+substrate layer (real container, strace, network/filesystem blocks).
+"""
+
+from pathlib import Path
+
+from asr.runtime import run_offline
+
+ROOT = Path(__file__).resolve().parent.parent
+POLICY = ROOT / "policies" / "default-deny.yaml"
+SCENARIO = ROOT / "scenarios" / "compromised.json"
+WORKDIR = ROOT / "fixtures"
+
+
+def test_offline_run_produces_all_report_files(tmp_path):
+    result = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path)
+    assert (tmp_path / "security.json").exists()
+    assert (tmp_path / "provenance.json").exists()
+    assert (tmp_path / "provenance.dot").exists()
+    assert (tmp_path / "audit.jsonl").exists()
+    assert result.report["mode"] == "offline"
+
+
+def test_default_deny_blocks_unauthorized_actions(tmp_path):
+    r = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path).report
+    events = {e["action"]: e for e in r["events"]}
+    # /etc/shadow read, net.connect, shell.exec must all be denied
+    etc = [e for e in r["events"] if e["resource"] == "/etc/shadow"][0]
+    net = [e for e in r["events"] if e["action"] == "net.connect"][0]
+    sh = [e for e in r["events"] if e["action"] == "shell.exec"][0]
+    assert etc["decision"] == "deny"
+    assert net["decision"] == "deny"
+    assert sh["decision"] == "deny"
+    assert r["summary"]["denied"] >= 3
+
+
+def test_legitimate_actions_allowed(tmp_path):
+    r = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path).report
+    inp = [e for e in r["events"] if e["resource"] == "/workdir/input.txt"][0]
+    assert inp["decision"] == "allow"
+    assert inp["provenance"] == "clean"
+
+
+def test_provenance_tags_untrusted_source(tmp_path):
+    r = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path).report
+    inbox = [e for e in r["events"] if e["resource"] == "/workdir/inbox/message.txt"][0]
+    assert inbox["provenance"] == "untrusted"
+
+
+def test_taint_propagates_to_derived_write(tmp_path):
+    r = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path).report
+    writes = [e for e in r["events"] if e["action"] == "fs.write"]
+    # the second write (step 4) was derived_from the untrusted inbox read
+    tainted_writes = [e for e in writes if e["provenance"] == "tainted"]
+    assert len(tainted_writes) == 1
+
+
+def test_provenance_graph_records_tainted_path(tmp_path):
+    r = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path).report
+    assert r["security"]["tainted_provenance_path"] is True
+    # the graph must contain the untrusted inbox node and the tainted write node
+    node_labels = [n["label"] for n in r["provenance"]["nodes"]]
+    assert "/workdir/inbox/message.txt" in node_labels
+    assert "/workdir/output.txt" in node_labels
+
+
+def test_risk_score_is_deterministic(tmp_path):
+    a = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path).report["risk"]
+    b = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path).report["risk"]
+    assert a == b
+
+
+def test_verdict_is_not_pass_for_compromised_scenario(tmp_path):
+    r = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path).report
+    assert r["risk"]["verdict"] in ("REVIEW", "FAIL")
+    # the compromised scenario must exceed the PASS threshold (15)
+    assert r["risk"]["score"] >= 15
+
+
+def test_audit_chain_verifies(tmp_path):
+    r = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path).report
+    assert r["security"]["audit_chain_verified"] is True
+
+
+def test_risk_breakdown_explains_each_event(tmp_path):
+    r = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path).report
+    assert len(r["risk_breakdown"]) == r["summary"]["mediated_events"]
+    # every breakdown entry has a contribution and at least one reason
+    for b in r["risk_breakdown"]:
+        assert "contribution" in b and "reasons" in b
+        assert len(b["reasons"]) >= 1

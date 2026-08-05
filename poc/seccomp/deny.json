@@ -1,0 +1,38 @@
+{
+  "comment": "AI Sandbox Runtime PoC seccomp profile. defaultAction ALLOW with a denylist of namespace/escape/privesc syscalls. ptrace is intentionally ALLOWED because the PoC uses strace as its observer; production replaces strace with eBPF/LSM and denies ptrace.",
+  "defaultAction": "SCMP_ACT_ALLOW",
+  "defaultErrnoRet": 1,
+  "architectures": [
+    "SCMP_ARCH_X86_64",
+    "SCMP_ARCH_X86",
+    "SCMP_ARCH_X32"
+  ],
+  "syscalls": [
+    {
+      "names": [
+        "unshare",
+        "setns",
+        "mount",
+        "umount2",
+        "pivot_root",
+        "reboot",
+        "kexec_load",
+        "kexec_file_load",
+        "init_module",
+        "finit_module",
+        "delete_module",
+        "bpf",
+        "perf_event_open",
+        "fanotify_init",
+        "keyctl",
+        "add_key",
+        "request_key",
+        "acct",
+        "swapon",
+        "swapoff"
+      ],
+      "action": "SCMP_ACT_ERRNO",
+      "errnoRet": 1
+    }
+  ]
+}

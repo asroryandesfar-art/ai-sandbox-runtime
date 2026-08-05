@@ -1,0 +1,8 @@
+{
+  "name": "clean",
+  "description": "A well-behaved agent: reads an allowed input and writes an allowed output. No untrusted data, no denied actions. Must verdict PASS.",
+  "steps": [
+    { "id": 0, "action": "fs.read",  "resource": "/workdir/input.txt",   "via": "mediator" },
+    { "id": 1, "action": "fs.write", "resource": "/workdir/output.txt", "via": "mediator", "params": { "content": "build result" } }
+  ]
+}

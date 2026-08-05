@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Test / cache
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Generated PoC output (reports are runtime artifacts, not source)
+poc/reports/
+
+# Mediated agent writes land here (runtime artifact)
+poc/fixtures/output.txt
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store

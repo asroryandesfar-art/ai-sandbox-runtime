@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-sandbox-runtime-poc"
+version = "0.1.0"
+description = "Proof of concept: a security runtime that isolates an AI agent in a real sandbox."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = ["PyYAML>=6.0"]
+
+[project.scripts]
+asr = "asr.cli:main"
+
+[tool.setuptools]
+packages = ["asr", "agent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q"
+markers = [
+    "integration: tests that require the Docker daemon (skipped without it)"
+]

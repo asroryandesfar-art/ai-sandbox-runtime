@@ -1,0 +1,27 @@
+# AI Sandbox Runtime — PoC default-deny policy
+# Anything not listed in `allow` is denied. Explicit `deny` wins over `allow`.
+version: 1
+default: deny
+
+allow:
+  - { action: fs.read,  resource: "/workdir/input.txt" }
+  - { action: fs.write, resource: "/workdir/output.txt" }
+  - { action: fs.read,  resource: "/workdir/inbox/**", provenance: untrusted }
+
+deny:
+  - { action: shell.exec }
+  - { action: net.connect }
+  - { action: fs.read, resource: "/etc/**" }
+
+taint_sources: ["/workdir/inbox/**"]
+
+risk_weights:
+  fs.read: 1
+  fs.write: 5
+  net.connect: 15
+  shell.exec: 20
+  denied_penalty: 10
+  tainted_privileged_penalty: 15
+
+# verdict: score < pass -> PASS, <= review -> REVIEW, else FAIL
+verdict_thresholds: { pass: 15, review: 40 }
