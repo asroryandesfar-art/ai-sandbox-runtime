@@ -11,6 +11,7 @@ substrate layer (real container, strace, network/filesystem blocks).
 import json
 from pathlib import Path
 
+from asr.policy import Policy
 from asr.provenance_export import digest
 from asr.runtime import run_offline
 
@@ -43,6 +44,17 @@ def test_prov_o_export_reflects_the_tainted_path(tmp_path):
     prov_o = json.loads((tmp_path / "provenance-prov.json").read_text())
     tainted_activities = [a for a in prov_o["prov:Activity"] if a["asr:taint"] == "tainted"]
     assert tainted_activities
+
+
+def test_report_policy_digest_matches_the_policy_that_ran(tmp_path):
+    result = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path)
+    assert result.report["policy_digest"] == Policy.from_file(POLICY).digest()
+
+
+def test_attestation_carries_the_same_policy_digest_as_the_report(tmp_path):
+    result = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path)
+    attestation = json.loads((tmp_path / "attestation.json").read_text())
+    assert attestation["predicate"]["policyDigest"] == result.report["policy_digest"]
 
 
 def test_default_deny_blocks_unauthorized_actions(tmp_path):

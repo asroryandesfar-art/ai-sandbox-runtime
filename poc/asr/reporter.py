@@ -27,6 +27,7 @@ def build_report(
     verdict_thresholds: dict[str, int] | None = None,
     mode: str = "live",
     observer_mode: str | None = None,
+    policy_digest: str | None = None,
 ) -> dict[str, Any]:
     events = [e.to_dict() for e in mediator.events]
     risk_result = risk_mod.score(events, risk_weights, verdict_thresholds)
@@ -40,6 +41,7 @@ def build_report(
         "description": scenario_description,
         "mode": mode,
         "observer_mode": observer_mode,
+        "policy_digest": policy_digest,
         "summary": {
             "mediated_events": len(events),
             "allowed": allowed,
@@ -86,7 +88,8 @@ def write_report(out_dir: str | Path, report: dict, audit: AuditLog, provenance:
     prov_o_path.write_text(json.dumps(to_prov_o(provenance), indent=2, sort_keys=True) + "\n")
 
     attestation_path = out / "attestation.json"
-    attestation_path.write_text(json.dumps(to_intoto_statement(report), indent=2, sort_keys=True) + "\n")
+    statement = to_intoto_statement(report, policy_digest=report.get("policy_digest"))
+    attestation_path.write_text(json.dumps(statement, indent=2, sort_keys=True) + "\n")
 
     audit_path = out / "audit.jsonl"
     audit_path.write_text(audit.to_jsonl())

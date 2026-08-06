@@ -100,6 +100,7 @@ def run_offline(
         risk_weights=policy.risk_weights,
         verdict_thresholds=policy.verdict_thresholds,
         mode="offline",
+        policy_digest=policy.digest(),
     )
     paths = write_report(out_dir, report, audit, provenance)
     return RunResult(report=report, paths=paths)
@@ -193,6 +194,7 @@ def run_live(
         verdict_thresholds=policy.verdict_thresholds,
         mode="live",
         observer_mode=observer_mode,
+        policy_digest=policy.digest(),
     )
     report["debug"] = {"container_stderr": container_stderr}
     paths = write_report(out_dir, report, audit, provenance)

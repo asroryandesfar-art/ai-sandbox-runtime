@@ -80,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
             "scenario": r["scenario"],
             "mode": r["mode"],
             "observer_mode": r.get("observer_mode"),
+            "policy_digest": r.get("policy_digest"),
             "verdict": r["risk"]["verdict"],
             "risk_score": r["risk"]["score"],
             "allowed": r["summary"]["allowed"],
