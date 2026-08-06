@@ -47,6 +47,16 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Actually sign with Sigstore (requires an ambient OIDC identity). "
         "Without this flag, only reports whether signing would be possible here.",
     )
+
+    mcp_cmd = sub.add_parser(
+        "mcp",
+        help="Run the Runtime as an MCP server (stdio) -- every fs.read/fs.write/"
+        "net.connect/shell.exec call from a connected MCP client is mediated "
+        "by the same policy/PAAC/audit/provenance pipeline as `asr run`",
+    )
+    mcp_cmd.add_argument("--policy", required=True, help="Path to policy YAML")
+    mcp_cmd.add_argument("--workdir", required=True, help="Host path mapped to /workdir/... resource paths")
+    mcp_cmd.add_argument("--out", default="reports", help="Output directory for reports (rewritten after every tool call)")
     return p
 
 
@@ -106,6 +116,15 @@ def main(argv: list[str] | None = None) -> int:
         out_path = Path(args.out) if args.out else Path(args.in_path).with_suffix(".signed.json")
         out_path.write_text(json.dumps(bundle, indent=2, sort_keys=True) + "\n")
         print(json.dumps({"signed": True, "bundle": str(out_path)}, indent=2))
+        return 0
+
+    if args.cmd == "mcp":
+        from .mcp_gateway import build_server
+        from .policy import Policy
+
+        policy = Policy.from_file(args.policy)
+        server = build_server(policy, args.workdir, args.out)
+        server.run(transport="stdio")
         return 0
 
     return 1

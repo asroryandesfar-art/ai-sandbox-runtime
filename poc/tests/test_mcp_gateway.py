@@ -141,3 +141,32 @@ async def test_report_reflects_every_call_not_just_the_last(tmp_path):
     assert report["summary"]["mediated_events"] == 2
     assert report["summary"]["allowed"] == 1
     assert report["summary"]["denied"] == 1
+
+
+def test_cli_mcp_subcommand_builds_and_runs_the_server(tmp_path, monkeypatch):
+    """Doesn't actually block on stdio -- patches FastMCP.run to prove
+    cli.py wires --policy/--workdir/--out into build_server() correctly
+    without needing a real stdio client attached to the test process."""
+    import asr.cli as cli_mod
+
+    captured = {}
+
+    def fake_run(self, transport="stdio"):
+        captured["transport"] = transport
+
+    monkeypatch.setattr("mcp.server.fastmcp.FastMCP.run", fake_run)
+
+    rc = cli_mod.main(
+        [
+            "mcp",
+            "--policy",
+            str(POLICY),
+            "--workdir",
+            str(WORKDIR),
+            "--out",
+            str(tmp_path),
+        ]
+    )
+
+    assert rc == 0
+    assert captured["transport"] == "stdio"
