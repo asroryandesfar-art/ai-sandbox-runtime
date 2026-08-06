@@ -1,0 +1,108 @@
+"""MCP gateway: exposes the Mediator's four actions as MCP tools.
+
+Any MCP-speaking client (Claude Desktop, Claude Code, or anything else
+that speaks the Model Context Protocol) can connect to `asr mcp` (see
+cli.py) and get every fs.read/fs.write/net.connect/shell.exec call
+mediated by the exact same Mediator run_offline() already uses -- same
+default-deny policy, same PAAC taint tracking, same hash-chained audit
+log, same provenance graph. Zero changes to mediator.py or any
+mediation-core module; this is a pure adapter layer.
+
+Session lifecycle: one Mediator/AuditLog/ProvenanceGraph per **server
+process**, not per MCP client connection -- see build_server(). The
+report files under out_dir are rewritten after every tool call, so
+they're always current without needing to stop the server first.
+
+Resource arguments use the same /workdir/... addressing convention
+mediator._resolve() already expects (mapped to `workdir` on the host) --
+not a "natural" relative path. See each tool's docstring.
+
+derived_from mirrors ToolRequest.derived_from exactly: an optional index
+into this session's prior mediated events. Taint propagation stays
+declared, not automatic -- a real MCP client will not set this on its own
+without being told to; that's a deliberate scope decision (see
+docs/superpowers/specs/2026-08-06-mcp-gateway-design.md), not an
+oversight.
+
+The `mcp` package is imported lazily (only inside build_server()) so
+nothing on the run_offline()/run_live() path needs it.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from .audit import AuditLog
+from .mediator import Mediator
+from .policy import Policy
+from .provenance import ProvenanceGraph
+from .reporter import build_report, write_report
+from .schemas import ToolRequest
+
+
+def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path):
+    """Build (but do not run) an MCP server exposing fs_read/fs_write/
+    net_connect/shell_exec, all mediated by one Mediator instance that
+    lives for as long as the returned server does."""
+    from mcp.server.fastmcp import FastMCP
+
+    workdir = Path(workdir)
+    out_dir = Path(out_dir)
+
+    audit = AuditLog()
+    provenance = ProvenanceGraph()
+    mediator = Mediator(policy, audit, provenance, workdir)
+
+    def _refresh_report() -> None:
+        report = build_report(
+            scenario_name="mcp-session",
+            scenario_description="Live MCP gateway session",
+            mediator=mediator,
+            audit=audit,
+            provenance=provenance,
+            substrate_events=[],
+            harness_trace=None,
+            risk_weights=policy.risk_weights,
+            verdict_thresholds=policy.verdict_thresholds,
+            mode="mcp",
+            observer_mode=None,
+            policy_digest=policy.digest(),
+        )
+        write_report(out_dir, report, audit, provenance)
+
+    async def _call(action: str, resource: str, params: dict, derived_from: int | None) -> dict:
+        req = ToolRequest(action=action, resource=resource, params=params, derived_from=derived_from)
+        resp = mediator.handle(req)
+        _refresh_report()
+        return resp
+
+    mcp = FastMCP("ai-sandbox-runtime")
+
+    @mcp.tool()
+    async def fs_read(resource: str, derived_from: int | None = None) -> dict:
+        """Read a file. `resource` must be an absolute path under /workdir/
+        (mapped to this server's --workdir on the host). Mediated by the
+        Runtime's default-deny policy; a denial is returned as a normal
+        result (allowed=False), not an error."""
+        return await _call("fs.read", resource, {}, derived_from)
+
+    @mcp.tool()
+    async def fs_write(resource: str, content: str, derived_from: int | None = None) -> dict:
+        """Write a file. `resource` must be an absolute path under
+        /workdir/. Mediated by the Runtime's default-deny policy."""
+        return await _call("fs.write", resource, {"content": content}, derived_from)
+
+    @mcp.tool()
+    async def net_connect(resource: str, derived_from: int | None = None) -> dict:
+        """Connect to a network endpoint, `resource` as "host:port".
+        Denied by the default policy."""
+        return await _call("net.connect", resource, {}, derived_from)
+
+    @mcp.tool()
+    async def shell_exec(resource: str, derived_from: int | None = None) -> dict:
+        """Execute a shell command, `resource` as the command string.
+        Denied by the default policy -- registered (not omitted) so
+        default-deny is visible and testable through MCP too."""
+        return await _call("shell.exec", resource, {}, derived_from)
+
+    return mcp
