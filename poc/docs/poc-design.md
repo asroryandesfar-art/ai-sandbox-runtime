@@ -38,6 +38,7 @@ If either layer fails, the other still holds.
 | `asr/isolation.py` | `IsolationBackend` interface (start/pid/stop) every substrate implements |
 | `asr/sandbox.py` | `Sandbox`/`DockerBackend`: the `Lite`-tier `IsolationBackend` implementation (build + locked-down run); `observer_mode` selects whether the container command is strace-wrapped |
 | `asr/reporter.py` / `asr/runtime.py` / `asr/cli.py` | report assembly, orchestration, CLI |
+| `asr/mcp_gateway.py` | `build_server()`: exposes the Mediator as a real MCP server (stdio, `asr mcp`) |
 | `agent/harness.py` | deterministic agent that runs the scenario (no LLM) |
 
 ## How the 10 criteria are met
@@ -177,6 +178,56 @@ Two things make the interface more than a declaration:
   work once `asr/attest_sigstore.py` extends past single-report
   attestations.
 
+## MCP gateway
+
+`asr mcp --policy POLICY.yaml --workdir DIR --out DIR` runs the Runtime
+as a real MCP server (stdio, via the official `mcp` SDK's `FastMCP`).
+Any MCP-speaking client -- Claude Desktop, Claude Code, or anything else
+that speaks the protocol -- gets `fs_read`/`fs_write`/`net_connect`/
+`shell_exec` tools, each mediated by the exact same `Mediator.handle()`
+`run_offline()` already calls. No changes anywhere in the mediation core
+(`mediator.py`, `permission.py`, `policy.py`, `audit.py`, `provenance.py`)
+-- `asr/mcp_gateway.py` is a pure adapter layer.
+
+One `Mediator`/`AuditLog`/`ProvenanceGraph` per **server process**, not
+per client connection -- an operator starts `asr mcp` once (e.g. as an
+MCP server entry in Claude Desktop's or Claude Code's config) and it
+accumulates one continuous audit trail for as long as it runs. Every
+tool call rewrites the report files under `--out`, so they're always
+current and auditable without stopping the server.
+
+Resource arguments keep the same `/workdir/...` addressing
+`mediator._resolve()` already expects -- documented in each tool's
+description rather than changing resolution logic, which is shared with
+`--offline`/`--live`.
+
+`derived_from` mirrors `ToolRequest.derived_from` exactly and stays
+**declared, not automatic** -- a real MCP client won't set it on its own
+without being told to, so taint does not propagate across tool calls
+unless the caller explicitly passes it. This is the same honest
+limitation already documented for the scripted scenarios, not a new one.
+
+Denials are normal tool results (`allowed: false`, with `reason`), never
+protocol-level errors -- verified: FastMCP already converts a genuinely
+unhandled exception into an `isError: true` result on its own, so no
+manual exception handling was needed for this.
+
+`mcp` is an optional dependency (`pip install .[mcp]`), imported lazily
+inside `mcp_gateway.py` only -- `asr run` needs nothing beyond PyYAML.
+
+Unlike `observer_ebpf.py`'s BPF program and `attest_sigstore.py`'s
+signing call, **this was verified end-to-end in the environment it was
+written in** -- the `mcp` package is genuinely importable and usable
+here, so `tests/test_mcp_gateway.py` is real integration coverage (via
+`mcp.shared.memory.create_connected_server_and_client_session`, real MCP
+protocol messages, no subprocess, no mocking), not capability-gated.
+
+See docs/superpowers/specs/2026-08-06-mcp-gateway-design.md for the full
+design, including what's deliberately out of scope (tool sandbox with
+schema validation/output scanning, richer provenance tagging, human
+approval, WASM plugin host, TypeScript SDK, HTTP/SSE transport -- all
+separate v0.5 sub-projects).
+
 ## Scenario gradient (deterministic verdicts)
 
 The same default-deny policy produces three different verdicts from behavior
@@ -232,8 +283,8 @@ Covered by `tests/test_scenarios.py`.
 
 ## Test layout
 
-- `tests/test_{audit,policy,permission,pdp,provenance,provenance_export,risk,mediator,observer,observer_ebpf,sandbox_config,isolation,attest_sigstore,cli_attest}.py`
-  — pure unit tests (no Docker, no BPF privilege, no network required).
+- `tests/test_{audit,policy,permission,pdp,provenance,provenance_export,risk,mediator,observer,observer_ebpf,sandbox_config,isolation,attest_sigstore,cli_attest,mcp_gateway}.py`
+  — pure unit/integration tests (no Docker, no BPF privilege; `mcp_gateway` needs the `mcp` optional dependency, which is treated as always-available, not skip-gated).
 - `tests/test_e2e.py` — offline end-to-end (no Docker), always green.
 - `tests/test_sandbox.py`, `tests/test_e2e_live.py` — integration tests,
   skipped without Docker.
