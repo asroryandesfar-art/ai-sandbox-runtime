@@ -12,7 +12,8 @@
 
 - No changes to `mediator.py`, `permission.py`, `policy.py`, `audit.py`, `provenance.py`, `provenance_export.py`, `pdp.py`. This plan only creates `asr/tool_sandbox.py` and modifies `asr/mcp_gateway.py`.
 - `check()` is pure: synchronous, no I/O, no imports beyond stdlib `re` and `asr.mediator.WORKDIR_PREFIX`.
-- Check order inside `check()` is deterministic: schema validation for the action first (resource shape, then content size for `fs_write`), then content scanning (`fs_write` only), patterns checked in the table order below, first match wins.
+- **Revised 2026-08-07** (see `docs/superpowers/specs/2026-08-06-tool-sandbox-design.md` "Revision"): the `fs_read`/`fs_write` "resource must start with `/workdir`" schema rule was **dropped** — it harmfully intercepted `/etc/shadow` reads that the mediator already handles as a clean `explicit-deny`, and its stated traversal-`SecurityError` rationale was false. `check()` no longer imports or references `WORKDIR_PREFIX`. Out-of-`/workdir` paths stay the mediator/policy's job.
+- Check order inside `check()` is deterministic: for `fs_write`, content-size validation first, then content scanning, patterns checked in the table order below, first match wins. (Non-`fs_write` actions have only their own single shape rule.)
 - A `check()` failure never constructs a `ToolRequest` and never calls `mediator.handle()`. The rejection is logged via `audit.append({...})` directly (the same `AuditLog` instance `build_server()` already owns), with `"decision": "reject"` -- never `"deny"`, so it's never conflated with a policy decision.
 - Rejected calls do **not** appear in `mediator.events` or the provenance graph, so `summary.allowed`/`summary.denied`/`summary.mediated_events` stay a pure reflection of policy decisions. `audit.jsonl` is the complete record (includes rejects); `security.json`'s summary counts do not.
 - `_refresh_report()` still runs after a reject, same as after any mediated call.
@@ -352,6 +353,114 @@ git commit -m "tool-sandbox: add check() -- schema validation + secret scanning"
 
 ---
 
+## Task 1b: Drop the fs.read/fs.write resource-prefix rule (correction)
+
+**Why this task exists:** Task 1 shipped a `fs.read`/`fs.write` schema rule
+"`resource` must start with `WORKDIR_PREFIX`". Wiring it into the gateway
+(Task 2) proved it harmful and its rationale false — see the plan's Global
+Constraints "Revised 2026-08-07" note and the spec's "Revision" section.
+This task removes that one rule and the tests that asserted it. Everything
+else in `tool_sandbox.py` (content-size limit, secret scanning,
+`net.connect` `host:port`, `shell.exec` non-empty) stays.
+
+**Files:**
+- Modify: `poc/asr/tool_sandbox.py`
+- Modify: `poc/tests/test_tool_sandbox.py`
+
+**Interfaces:**
+- Produces: same `check(action, resource, params) -> tuple[bool, str]`
+  signature, with the `fs.read`/`fs.write` resource-prefix branch removed.
+  After this task, a `fs.read`/`fs.write` with any resource string passes
+  `check()` on the resource dimension (content-size and content-scan still
+  apply to `fs.write`); the mediator/policy decides the resource.
+
+- [ ] **Step 1: Update the failing tests first**
+
+In `poc/tests/test_tool_sandbox.py`:
+
+Delete these three tests entirely (they assert the dropped rule):
+- `test_fs_read_outside_workdir_is_rejected`
+- `test_fs_write_outside_workdir_is_rejected`
+- `test_fs_read_traversal_shaped_but_still_prefixed_passes_schema_check`
+
+Replace `test_fs_read_under_workdir_is_ok` (its name now implies a rule
+that no longer exists) with a broader version that documents the new
+contract:
+
+```python
+def test_fs_read_any_resource_passes_check_resource_is_policys_job():
+    # tool_sandbox no longer gates fs.read/fs.write on resource shape --
+    # out-of-/workdir paths (e.g. /etc/shadow) are the mediator/policy's
+    # job (they reach a clean explicit-deny). check() only concerns itself
+    # with content size and secrets for writes; a read always passes here.
+    assert check("fs.read", "/workdir/input.txt", {}) == (True, "")
+    assert check("fs.read", "/etc/shadow", {}) == (True, "")
+```
+
+Replace `test_schema_failure_reported_before_content_scan_would_run` (it
+used an out-of-`/workdir` resource to prove schema-beats-scan; that path no
+longer fails schema) with a version that proves the surviving ordering —
+content-size beats content-scan:
+
+```python
+def test_content_size_failure_reported_before_content_scan():
+    # A write that is BOTH over the size limit AND contains a secret must
+    # report the size error, since size validation runs before scanning.
+    over_and_secret = "AKIAABCDEFGHIJKLMNOP" + "x" * 1_000_001
+    ok, reason = check("fs.write", "/workdir/out.txt", {"content": over_and_secret})
+    assert ok is False
+    assert reason.startswith("content-too-large")
+```
+
+- [ ] **Step 2: Run the updated tests to verify they fail**
+
+Run: `cd poc && /usr/bin/python3 -m pytest tests/test_tool_sandbox.py -v 2>&1 | tail -20`
+Expected: `test_fs_read_any_resource_passes_check_resource_is_policys_job` FAILS (today `check("fs.read", "/etc/shadow", {})` returns `(False, "invalid-resource: ...")`, not `(True, "")`); the two deleted tests are gone; `test_content_size_failure_reported_before_content_scan` PASSES already (size check already runs first).
+
+- [ ] **Step 3: Remove the rule from `tool_sandbox.py`**
+
+In `poc/asr/tool_sandbox.py`, delete the import line:
+```python
+from .mediator import WORKDIR_PREFIX
+```
+
+And delete this branch from the top of `_validate_schema()`:
+```python
+    if action in ("fs.read", "fs.write") and not resource.startswith(WORKDIR_PREFIX):
+        return False, f"invalid-resource: must be under {WORKDIR_PREFIX}/"
+```
+
+so `_validate_schema()` begins directly with the `fs.write` content-size
+check. Also update the module docstring: remove the paragraph describing
+the path-traversal / `/workdir` prefix rationale (it's the dropped rule)
+and replace it with a one-line note that resource-shape for
+`fs.read`/`fs.write` is intentionally left to the mediator/policy.
+
+- [ ] **Step 4: Run the updated tests to verify they pass**
+
+Run: `cd poc && /usr/bin/python3 -m pytest tests/test_tool_sandbox.py -v 2>&1 | tail -30`
+Expected: all PASS (the file now has 23 tests: 25 from Task 1, minus 3 deleted, plus... note the two replacements are renames of existing tests, so net 25 − 3 = 22 named functions; the parametrized one adds 3 cases, so total collected is 24). Just confirm 0 failed.
+
+- [ ] **Step 5: Run the full project test suite**
+
+Run: `cd poc && /usr/bin/python3 -m pytest 2>&1 | tail -5`
+Expected: 0 failed, same 9 skipped. (The MCP gateway tests are still at their pre-Task-2 state and unaffected.)
+
+- [ ] **Step 6: Lint**
+
+Run: `cd poc && ruff check --fix asr/tool_sandbox.py tests/test_tool_sandbox.py && flake8 --max-line-length=200 asr/tool_sandbox.py tests/test_tool_sandbox.py`
+Expected: no errors. (Confirm `WORKDIR_PREFIX` is fully removed — ruff will flag it as an unused import if the branch was deleted but the import wasn't.)
+
+- [ ] **Step 7: Commit**
+
+```bash
+cd /home/asrory/ai-sandbox-runtime
+git add poc/asr/tool_sandbox.py poc/tests/test_tool_sandbox.py
+git commit -m "tool-sandbox: drop the fs.read/fs.write resource-prefix rule"
+```
+
+---
+
 ## Task 2: Wire check() into the MCP gateway
 
 **Files:**
@@ -383,13 +492,18 @@ async def test_fs_write_with_secret_content_is_rejected_before_mediation(tmp_pat
     assert body["reason"] == "content-scan: possible secret (aws-access-key)"
 
 
-async def test_fs_read_outside_workdir_is_rejected_cleanly_not_a_protocol_error(tmp_path):
+async def test_fs_read_of_etc_shadow_still_reaches_the_mediators_policy_deny(tmp_path):
+    # Regression guard for the dropped resource-prefix rule (Task 1b): an
+    # out-of-/workdir read must NOT be intercepted by the sandbox -- it
+    # reaches the mediator and gets a clean policy "deny" (explicit-deny),
+    # which is the PoC's core security demonstration. This is the exact
+    # behavior the original (removed) tool_sandbox rule wrongly broke.
     async with create_connected_server_and_client_session(_server(tmp_path)) as session:
         result = await session.call_tool("fs_read", {"resource": "/etc/shadow"})
     body = _call_result(result.content[0].text)
     assert result.isError is False
-    assert body["decision"] == "reject"
-    assert body["reason"] == "invalid-resource: must be under /workdir/"
+    assert body["decision"] == "deny"
+    assert body["reason"] == "explicit-deny"
 
 
 def test_rejected_calls_appear_in_audit_but_not_in_summary_counts(tmp_path):
@@ -437,8 +551,8 @@ async def test_legitimate_calls_are_unaffected_by_the_sandbox(tmp_path):
 
 - [ ] **Step 2: Run the new tests to verify they fail**
 
-Run: `cd poc && /usr/bin/python3 -m pytest tests/test_mcp_gateway.py -k "reject or sandbox or unaffected" -v 2>&1 | tail -30`
-Expected: FAIL -- `test_fs_write_with_secret_content_is_rejected_before_mediation` and `test_fs_read_outside_workdir_is_rejected_cleanly_not_a_protocol_error` fail because today `fs_write`/`fs_read` still go straight to the mediator (no `"reject"` decision exists yet); `test_legitimate_calls_are_unaffected_by_the_sandbox` should already PASS (nothing to break yet).
+Run: `cd poc && /usr/bin/python3 -m pytest tests/test_mcp_gateway.py -k "reject or sandbox or unaffected or shadow" -v 2>&1 | tail -30`
+Expected: `test_fs_write_with_secret_content_is_rejected_before_mediation`, `test_rejected_calls_appear_in_audit_but_not_in_summary_counts`, and `test_net_connect_with_malformed_resource_is_rejected` FAIL (no `"reject"` decision exists yet -- these go straight to the mediator today). `test_legitimate_calls_are_unaffected_by_the_sandbox` and `test_fs_read_of_etc_shadow_still_reaches_the_mediators_policy_deny` should already PASS (they assert current, pre-wiring behavior -- the `/etc/shadow` read already reaches the mediator's `explicit-deny` today, and this task must keep it that way).
 
 - [ ] **Step 3: Wire `check()` into `_call()`**
 
@@ -508,13 +622,13 @@ policy decisions. See asr/tool_sandbox.py.
 
 - [ ] **Step 4: Run the new tests to verify they pass**
 
-Run: `cd poc && /usr/bin/python3 -m pytest tests/test_mcp_gateway.py -k "reject or sandbox or unaffected" -v 2>&1 | tail -30`
+Run: `cd poc && /usr/bin/python3 -m pytest tests/test_mcp_gateway.py -k "reject or sandbox or unaffected or shadow" -v 2>&1 | tail -30`
 Expected: all 5 new tests PASS.
 
 - [ ] **Step 5: Run the full project test suite to check for regressions**
 
 Run: `cd poc && /usr/bin/python3 -m pytest 2>&1 | tail -5`
-Expected: 185 (from Task 1) + 5 new = 190 passed, 0 failed, same 9 skipped. Every pre-existing `test_mcp_gateway.py` test (tool registration, allow/deny for all four actions, `derived_from` propagation, report refresh, CLI wiring, scenario parity) must still pass unchanged.
+Expected: 0 failed, same 9 skipped. Record the exact `N passed` for Task 3. Every pre-existing `test_mcp_gateway.py` test (tool registration, allow/deny for all four actions, `derived_from` propagation, report refresh, CLI wiring, and especially the scenario-parity test on `compromised.json`) must still pass unchanged -- with the resource-prefix rule dropped (Task 1b), the `/etc/shadow` read in that scenario reaches the mediator's `explicit-deny` exactly as before, so MCP-vs-`run_offline` parity holds.
 
 - [ ] **Step 6: Lint**
 
