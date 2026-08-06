@@ -11,6 +11,7 @@ from .audit import AuditLog
 from .mediator import Mediator
 from .observer import SubstrateEvent, summarize
 from .provenance import ProvenanceGraph
+from .provenance_export import to_intoto_statement, to_prov_o
 
 
 def build_report(
@@ -76,7 +77,25 @@ def write_report(out_dir: str | Path, report: dict, audit: AuditLog, provenance:
     prov_dot = out / "provenance.dot"
     prov_dot.write_text(provenance.to_dot())
 
+    # Standards-based exports (docs/RFC-002-architecture-v2.md #6),
+    # additive: nothing above changes shape, nothing reads these back in
+    # this codebase yet. Both are deterministic and unsigned -- no network,
+    # no Sigstore -- signing is a separate, opt-in step (see
+    # asr/attest_sigstore.py and `asr attest --sign`).
+    prov_o_path = out / "provenance-prov.json"
+    prov_o_path.write_text(json.dumps(to_prov_o(provenance), indent=2, sort_keys=True) + "\n")
+
+    attestation_path = out / "attestation.json"
+    attestation_path.write_text(json.dumps(to_intoto_statement(report), indent=2, sort_keys=True) + "\n")
+
     audit_path = out / "audit.jsonl"
     audit_path.write_text(audit.to_jsonl())
 
-    return {"security": sec_path, "provenance_json": prov_json, "provenance_dot": prov_dot, "audit": audit_path}
+    return {
+        "security": sec_path,
+        "provenance_json": prov_json,
+        "provenance_dot": prov_dot,
+        "provenance_prov_o": prov_o_path,
+        "attestation": attestation_path,
+        "audit": audit_path,
+    }

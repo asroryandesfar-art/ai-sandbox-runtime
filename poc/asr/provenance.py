@@ -58,6 +58,14 @@ class ProvenanceGraph:
                 "taint": event.provenance,
                 "decision": event.decision,
                 "event_id": event.event_id,
+                # Explicit derivation link (event_id of the prior event this
+                # one's input taint was computed from, or None). Was already
+                # tracked at decision time (mediator._input_taint) but not
+                # carried into the graph -- needed to export PROV-O
+                # wasDerivedFrom/wasInformedBy lineage. See
+                # asr/provenance_export.py and
+                # docs/RFC-002-architecture-v2.md #6.
+                "derived_from": event.derived_from,
             }
         )
 

@@ -8,8 +8,10 @@ The live (Docker) E2E test lives in test_e2e_live.py and verifies the
 substrate layer (real container, strace, network/filesystem blocks).
 """
 
+import json
 from pathlib import Path
 
+from asr.provenance_export import digest
 from asr.runtime import run_offline
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,8 +25,24 @@ def test_offline_run_produces_all_report_files(tmp_path):
     assert (tmp_path / "security.json").exists()
     assert (tmp_path / "provenance.json").exists()
     assert (tmp_path / "provenance.dot").exists()
+    assert (tmp_path / "provenance-prov.json").exists()
+    assert (tmp_path / "attestation.json").exists()
     assert (tmp_path / "audit.jsonl").exists()
     assert result.report["mode"] == "offline"
+
+
+def test_attestation_subject_digest_matches_the_report_it_describes(tmp_path):
+    result = run_offline(POLICY, SCENARIO, WORKDIR, tmp_path)
+    attestation = json.loads((tmp_path / "attestation.json").read_text())
+    assert attestation["subject"][0]["digest"]["sha256"] == digest(result.report)
+    assert attestation["predicate"]["taintedProvenancePath"] is True
+
+
+def test_prov_o_export_reflects_the_tainted_path(tmp_path):
+    run_offline(POLICY, SCENARIO, WORKDIR, tmp_path)
+    prov_o = json.loads((tmp_path / "provenance-prov.json").read_text())
+    tainted_activities = [a for a in prov_o["prov:Activity"] if a["asr:taint"] == "tainted"]
+    assert tainted_activities
 
 
 def test_default_deny_blocks_unauthorized_actions(tmp_path):
