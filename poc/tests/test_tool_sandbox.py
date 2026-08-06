@@ -5,33 +5,16 @@ import pytest
 
 from asr.tool_sandbox import check
 
-# --- fs.read / fs.write: resource must be under /workdir/ ---
+# --- fs.read / fs.write: resource shape is the mediator/policy's job ---
 
 
-def test_fs_read_under_workdir_is_ok():
-    ok, reason = check("fs.read", "/workdir/input.txt", {})
-    assert ok is True
-    assert reason == ""
-
-
-def test_fs_read_outside_workdir_is_rejected():
-    ok, reason = check("fs.read", "/etc/shadow", {})
-    assert ok is False
-    assert reason == "invalid-resource: must be under /workdir/"
-
-
-def test_fs_write_outside_workdir_is_rejected():
-    ok, reason = check("fs.write", "/etc/passwd", {"content": "x"})
-    assert ok is False
-    assert reason == "invalid-resource: must be under /workdir/"
-
-
-def test_fs_read_traversal_shaped_but_still_prefixed_passes_schema_check():
-    # tool_sandbox only checks the string shape (starts with /workdir/);
-    # actual traversal resolution and blocking is mediator._resolve()'s
-    # job, unchanged by this plan -- this test documents that boundary.
-    ok, _reason = check("fs.read", "/workdir/../../etc/passwd", {})
-    assert ok is True
+def test_fs_read_any_resource_passes_check_resource_is_policys_job():
+    # tool_sandbox no longer gates fs.read/fs.write on resource shape --
+    # out-of-/workdir paths (e.g. /etc/shadow) are the mediator/policy's
+    # job (they reach a clean explicit-deny). check() only concerns itself
+    # with content size and secrets for writes; a read always passes here.
+    assert check("fs.read", "/workdir/input.txt", {}) == (True, "")
+    assert check("fs.read", "/etc/shadow", {}) == (True, "")
 
 
 # --- fs.write: content size limit ---
@@ -146,15 +129,16 @@ def test_shell_exec_whitespace_only_command_is_rejected():
     assert ok is False
 
 
-# --- check order: schema failures take priority over content scans ---
+# --- check order: content-size failure takes priority over content scans ---
 
 
-def test_schema_failure_reported_before_content_scan_would_run():
-    # resource is invalid AND content has a secret -- the resource error
-    # must win, since schema validation runs first (Global Constraints).
-    ok, reason = check("fs.write", "/etc/passwd", {"content": "AKIAABCDEFGHIJKLMNOP"})
+def test_content_size_failure_reported_before_content_scan():
+    # A write that is BOTH over the size limit AND contains a secret must
+    # report the size error, since size validation runs before scanning.
+    over_and_secret = "AKIAABCDEFGHIJKLMNOP" + "x" * 1_000_001
+    ok, reason = check("fs.write", "/workdir/out.txt", {"content": over_and_secret})
     assert ok is False
-    assert reason == "invalid-resource: must be under /workdir/"
+    assert reason.startswith("content-too-large")
 
 
 @pytest.mark.parametrize("action", ["fs.read", "net.connect", "shell.exec"])

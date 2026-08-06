@@ -2,22 +2,13 @@
 Mediator, for the MCP gateway's four tools.
 
 docs/superpowers/specs/2026-08-06-tool-sandbox-design.md is the design.
-Two independent problems this closes, without touching mediator.py or
-permission.py:
+This validates:
+  - fs.write content-size (no oversized writes).
+  - fs.write content scanning (no secrets leaked).
+  - net.connect host:port shape.
+  - shell.exec non-empty command.
 
-  1. A resource shaped like a path-traversal attempt
-     (/workdir/../../etc/passwd) passes the /workdir/ prefix check policy
-     rules match against, gets allowed by policy, and only then hits
-     mediator._resolve()'s traversal guard -- which raises an uncaught
-     SecurityError. The write/read never happens (real damage is
-     prevented), but the failure surfaces as a generic isError from
-     FastMCP's automatic exception handling instead of a clean, audited
-     decision. Note: check() only validates the resource *shape* (does it
-     start with /workdir/); mediator._resolve() is still what actually
-     blocks a traversal attempt like /workdir/../../etc/passwd, since
-     that string does start with /workdir/. The two are complementary,
-     not duplicates.
-  2. Nothing inspects fs.write's content for secrets before it's written.
+Resource shape for fs.read/fs.write is intentionally left to the mediator/policy.
 
 check() runs before mediator.handle() and mirrors Policy.allows()'s
 (bool, reason) shape by convention. A False result means the caller
@@ -28,8 +19,6 @@ the mediator at all.
 from __future__ import annotations
 
 import re
-
-from .mediator import WORKDIR_PREFIX
 
 MAX_CONTENT_BYTES = 1_000_000
 
@@ -42,9 +31,6 @@ _SECRET_PATTERNS = [
 
 
 def _validate_schema(action: str, resource: str, params: dict) -> tuple[bool, str]:
-    if action in ("fs.read", "fs.write") and not resource.startswith(WORKDIR_PREFIX):
-        return False, f"invalid-resource: must be under {WORKDIR_PREFIX}/"
-
     if action == "fs.write":
         content = params.get("content", "")
         size = len(content.encode("utf-8"))
