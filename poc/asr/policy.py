@@ -4,6 +4,14 @@ Rules are matched with shell-style globs (``*`` / ``**`` are treated
 equivalently and match across ``/``). Precedence is:
 
     explicit-deny  >  explicit-allow  >  default
+
+``Policy`` is this module's implementation of the ``PolicyDecisionPoint``
+protocol (asr/pdp.py) -- structurally, no changes were needed for it to
+satisfy that interface, since allows()/taint_of() already existed and
+digest() was added alongside it. ``GlobPolicyDecisionPoint`` is an
+explicit alias for the same class: the zero-dependency default PDP,
+interchangeable with OPA/Cedar adapters added later behind the same
+interface.
 """
 
 from __future__ import annotations
@@ -13,6 +21,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from .provenance_export import digest as _canonical_digest
 
 
 def _glob(pattern: str, value: str) -> bool:
@@ -32,7 +42,7 @@ class Policy:
         )
 
     @classmethod
-    def from_file(cls, path: str | Path) -> "Policy":
+    def from_file(cls, path: str | Path) -> Policy:
         with open(path, "r", encoding="utf-8") as f:
             return cls(yaml.safe_load(f) or {})
 
@@ -60,3 +70,24 @@ class Policy:
             if _glob(src, resource):
                 return "untrusted"
         return "clean"
+
+    def digest(self) -> str:
+        """Canonical digest of this policy's rules -- the "versioned"
+        property asr/pdp.py's PolicyDecisionPoint requires. Threaded into
+        a run's attestation (provenance_export.to_intoto_statement's
+        policyDigest, via runtime.py) so a report is traceable to the
+        exact policy that produced it."""
+        snapshot = {
+            "default": self.default,
+            "allow": self.allow,
+            "deny": self.deny,
+            "taint_sources": self.taint_sources,
+            "risk_weights": self.risk_weights,
+            "verdict_thresholds": self.verdict_thresholds,
+        }
+        return _canonical_digest(snapshot)
+
+
+# The PolicyDecisionPoint interface's name for this class -- see the
+# module docstring and asr/pdp.py.
+GlobPolicyDecisionPoint = Policy

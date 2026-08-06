@@ -7,17 +7,23 @@ output provenance is computed as:
   - else, if input data was tainted/untrusted -> TAINTED (propagation)
   - else                                   -> CLEAN
 
-This is the deterministic core of Provenance-Aware Access Control (PAAC).
+This is the deterministic core of Provenance-Aware Access Control (PAAC),
+and it is unconditional: ``policy`` only needs to satisfy
+``PolicyDecisionPoint`` (asr/pdp.py) -- allows() + taint_of() -- so
+swapping the glob matcher for an OPA or Cedar adapter later changes
+nothing here. PAAC is this project's own contribution layered on top of
+whichever engine answers the allow/deny question, not something every
+engine has to reimplement.
 """
 
 from __future__ import annotations
 
-from .policy import Policy
+from .pdp import PolicyDecisionPoint
 from .schemas import Decision, DecisionKind, Provenance
 
 
 def decide(
-    policy: Policy,
+    policy: PolicyDecisionPoint,
     action: str,
     resource: str,
     input_taint: Provenance = Provenance.CLEAN,
