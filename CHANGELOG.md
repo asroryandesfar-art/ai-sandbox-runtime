@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Implements the first three items of RFC-002's sequencing
+Implements the first four items of RFC-002's sequencing
 (docs/RFC-002-architecture-v2.md #14): separating observation from
 enforcement (a production-path eBPF observer alongside the existing
 strace observer, behind a shared interface), defining the
 isolation-backend interface the observer split was a prerequisite for,
-and adding standards-based, externally-verifiable provenance/attestation
-exports alongside the existing bespoke graph.
+adding standards-based, externally-verifiable provenance/attestation
+exports alongside the existing bespoke graph, and defining the
+policy-decision-point interface the roadmap's OPA/Cedar adapters need to
+actually be adapters rather than bespoke integrations.
 
 ### Added
 - `Observer` protocol + `ObserveTarget` (`asr/observer.py`); `StraceObserver`
@@ -51,15 +53,29 @@ exports alongside the existing bespoke graph.
   OIDC identity in a plain dev/test run, and Rekor's transparency log is
   public/append-only, so auto-signing throwaway data on every run isn't a
   decision to make silently).
+- `PolicyDecisionPoint` protocol (`asr/pdp.py`): the allows/taint_of/digest
+  contract `permission.py`'s PAAC layer actually calls on a policy engine.
+  `GlobPolicyDecisionPoint = Policy` is an explicit alias -- no rewrite
+  needed, `Policy` already had allows()/taint_of(); `digest()` (canonical
+  SHA-256 of the policy's own rules) was added alongside it, satisfying
+  the interface's "versioned" requirement. `permission.decide()`'s
+  `policy` parameter is now typed `PolicyDecisionPoint`, proven genuinely
+  swappable by a non-`Policy` `FakePDP` in `tests/test_pdp.py`.
+- `Policy.digest()` now flows end-to-end: `runtime.py` computes it once
+  per run, threads it through `build_report()`'s new `policy_digest`
+  field into `security.json`, and from there into `attestation.json`'s
+  `predicate.policyDigest` -- closing the loop `to_intoto_statement()`
+  left open (it always defaulted `policyDigest` to `None`).
 
 ### Test coverage
-- 135 unit tests (was 71): observer protocol/StraceObserver, EBPFObserver's
+- 148 unit tests (was 71): observer protocol/StraceObserver, EBPFObserver's
   capability detection / cgroup resolution / event-decode logic (including
   the connect() network-byte-order round trip) with real bcc bindings where
   available, sandbox command construction for both observer modes,
   IsolationBackend structural conformance, PROV-O/in-toto export shape and
-  digest correctness, and Sigstore capability detection / fail-closed
-  error paths.
+  digest correctness, Sigstore capability detection / fail-closed error
+  paths, and PolicyDecisionPoint conformance + swappability (a fake,
+  non-Policy PDP driven through permission.decide()).
 - 9 integration tests (was 8): added `test_e2e_live_ebpf.py`, mirroring the
   strace live E2E test's assertions under `observer_mode="ebpf"` to prove
   behavioral parity.

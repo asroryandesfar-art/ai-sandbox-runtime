@@ -24,8 +24,9 @@ If either layer fails, the other still holds.
 
 | Module | Role |
 |---|---|
-| `asr/policy.py` | default-deny loader + glob matcher, explicit-deny precedence |
-| `asr/permission.py` | deterministic per-action decision + provenance (PAAC core) |
+| `asr/pdp.py` | `PolicyDecisionPoint` interface (allows/taint_of/digest) every policy engine implements |
+| `asr/policy.py` | `Policy`/`GlobPolicyDecisionPoint`: default-deny loader + glob matcher, explicit-deny precedence; the default PDP implementation |
+| `asr/permission.py` | deterministic per-action decision + provenance (PAAC core), unconditional on which PDP is plugged in |
 | `asr/mediator.py` | the chokepoint: decides, audits, records provenance, performs allowed effects |
 | `asr/provenance.py` | taint-tagged data-lineage graph (JSON + DOT); edges carry `derived_from` |
 | `asr/provenance_export.py` | PROV-O graph export + in-toto Statement (`security.json`'s canonical digest as subject) |
@@ -139,6 +140,43 @@ package is written to the best available understanding of its API but,
 like `observer_ebpf.py`'s BPF program, **has not been exercised against a
 real install** -- see that module's docstring.
 
+## Policy engine
+
+`asr/pdp.py`'s `PolicyDecisionPoint` protocol (`allows`/`taint_of`/
+`digest`) is what `permission.py`'s PAAC layer actually calls on a policy
+engine. It's scoped to that, not to a full `ActionRequest`/`Decision`
+Runtime-API shape -- same reasoning as `IsolationBackend` above. The
+v1.0 roadmap already commits to *both* OPA and Cedar adapters; without a
+shared interface each would bolt onto `permission.py` directly and the
+next backend after that would be a third bespoke integration. This
+interface is what makes "adapter" literally true.
+
+`Policy` (`asr/policy.py`) already had `allows()`/`taint_of()`, so it
+satisfies the protocol structurally; `digest()` was added alongside it --
+a canonical SHA-256 over the policy's own rules, satisfying the
+interface's "versioned" requirement. `GlobPolicyDecisionPoint = Policy`
+is an explicit alias, same pattern as `DockerBackend = Sandbox`. It's
+still the only implementation; OPA/Cedar adapters are future work behind
+the same three methods.
+
+Two things make the interface more than a declaration:
+
+- `permission.decide()`'s `policy` parameter is typed
+  `PolicyDecisionPoint`, not `Policy` -- a real (if purely
+  annotation-level, Python doesn't enforce type hints) boundary at the one
+  call site PAAC actually depends on a policy engine through.
+  `tests/test_pdp.py`'s `FakePDP` -- a policy engine that isn't `Policy`
+  at all -- is driven through `permission.decide()` to prove this is
+  genuinely swappable, not just typed that way.
+- `Policy.digest()` flows into a run's attestation: `runtime.py` computes
+  it once per run and threads it through `build_report()`'s
+  `policy_digest` into `security.json` and, from there, into
+  `attestation.json`'s `predicate.policyDigest` (asr/provenance_export.py
+  #6). A report is now traceable to the exact policy that produced it.
+  "Signed" (the policy itself as a Sigstore-attestable artifact) is future
+  work once `asr/attest_sigstore.py` extends past single-report
+  attestations.
+
 ## Scenario gradient (deterministic verdicts)
 
 The same default-deny policy produces three different verdicts from behavior
@@ -194,7 +232,7 @@ Covered by `tests/test_scenarios.py`.
 
 ## Test layout
 
-- `tests/test_{audit,policy,permission,provenance,provenance_export,risk,mediator,observer,observer_ebpf,sandbox_config,isolation,attest_sigstore,cli_attest}.py`
+- `tests/test_{audit,policy,permission,pdp,provenance,provenance_export,risk,mediator,observer,observer_ebpf,sandbox_config,isolation,attest_sigstore,cli_attest}.py`
   — pure unit tests (no Docker, no BPF privilege, no network required).
 - `tests/test_e2e.py` — offline end-to-end (no Docker), always green.
 - `tests/test_sandbox.py`, `tests/test_e2e_live.py` — integration tests,
