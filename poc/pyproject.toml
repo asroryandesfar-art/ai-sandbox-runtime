@@ -12,11 +12,15 @@ license = { text = "Apache-2.0" }
 dependencies = ["PyYAML>=6.0"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+dev = ["pytest>=7", "pytest-asyncio>=0.24"]
 # Only needed for `asr attest --sign` (asr/attest_sigstore.py). Not a
 # dependency of anything on the default run_offline()/run_live() path --
 # see that module's docstring for why signing is opt-in.
 attest = ["sigstore"]
+# Only needed for `asr mcp` (asr/mcp_gateway.py). Not a dependency of
+# anything on the default run_offline()/run_live() path -- imported
+# lazily inside that module only.
+mcp = ["mcp"]
 
 [project.scripts]
 asr = "asr.cli:main"
@@ -27,6 +31,7 @@ packages = ["asr", "agent"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra -q"
+asyncio_mode = "auto"
 markers = [
     "integration: tests that require the Docker daemon (skipped without it)"
 ]
