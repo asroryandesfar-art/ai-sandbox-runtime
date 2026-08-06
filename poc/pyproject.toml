@@ -13,6 +13,10 @@ dependencies = ["PyYAML>=6.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+# Only needed for `asr attest --sign` (asr/attest_sigstore.py). Not a
+# dependency of anything on the default run_offline()/run_live() path --
+# see that module's docstring for why signing is opt-in.
+attest = ["sigstore"]
 
 [project.scripts]
 asr = "asr.cli:main"

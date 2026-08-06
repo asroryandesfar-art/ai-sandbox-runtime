@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from .attest_sigstore import check_capability, sign_statement
 from .runtime import run_live, run_offline
 from .sandbox import docker_available
 
@@ -32,6 +33,19 @@ def _build_parser() -> argparse.ArgumentParser:
         default="strace",
         help="substrate observer for live mode (default: strace; "
         "ebpf requires host BPF privilege, see docs/RFC-002-architecture-v2.md #4)",
+    )
+
+    attest = sub.add_parser(
+        "attest",
+        help="Sign an in-toto attestation.json (from `asr run`) with Sigstore -- opt-in, not run automatically",
+    )
+    attest.add_argument("--in", dest="in_path", required=True, help="Path to an unsigned attestation.json")
+    attest.add_argument("--out", default=None, help="Output path for the signed bundle (default: <in>.signed.json)")
+    attest.add_argument(
+        "--sign",
+        action="store_true",
+        help="Actually sign with Sigstore (requires an ambient OIDC identity). "
+        "Without this flag, only reports whether signing would be possible here.",
     )
     return p
 
@@ -75,6 +89,22 @@ def main(argv: list[str] | None = None) -> int:
             "tainted_provenance_path": r["security"]["tainted_provenance_path"],
             "report": str(result.paths["security"]),
         }, indent=2))
+        return 0
+
+    if args.cmd == "attest":
+        statement = json.loads(Path(args.in_path).read_text())
+        if not args.sign:
+            cap = check_capability()
+            print(json.dumps({"would_sign": False, "sigstore_available": cap.available, "reason": cap.reason}, indent=2))
+            return 0
+        try:
+            bundle = sign_statement(statement)
+        except RuntimeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        out_path = Path(args.out) if args.out else Path(args.in_path).with_suffix(".signed.json")
+        out_path.write_text(json.dumps(bundle, indent=2, sort_keys=True) + "\n")
+        print(json.dumps({"signed": True, "bundle": str(out_path)}, indent=2))
         return 0
 
     return 1
