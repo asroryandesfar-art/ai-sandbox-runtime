@@ -23,3 +23,7 @@ poc/fixtures/output.txt
 .vscode/
 .idea/
 .DS_Store
+
+# Subagent-driven-development scratch workspace (ledgers, briefs, review
+# packages) -- git history is the record once a plan finishes, not this.
+.superpowers/sdd/
