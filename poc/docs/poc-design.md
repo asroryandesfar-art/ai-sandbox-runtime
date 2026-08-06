@@ -27,7 +27,9 @@ If either layer fails, the other still holds.
 | `asr/policy.py` | default-deny loader + glob matcher, explicit-deny precedence |
 | `asr/permission.py` | deterministic per-action decision + provenance (PAAC core) |
 | `asr/mediator.py` | the chokepoint: decides, audits, records provenance, performs allowed effects |
-| `asr/provenance.py` | taint-tagged data-lineage graph (JSON + DOT) |
+| `asr/provenance.py` | taint-tagged data-lineage graph (JSON + DOT); edges carry `derived_from` |
+| `asr/provenance_export.py` | PROV-O graph export + in-toto Statement (`security.json`'s canonical digest as subject) |
+| `asr/attest_sigstore.py` | opt-in Sigstore keyless signing of an in-toto Statement (`asr attest --sign`) |
 | `asr/audit.py` | append-only, hash-chained, tamper-detectable log |
 | `asr/risk.py` | deterministic weighted scorer + verdict thresholds |
 | `asr/observer.py` | `Observer` interface + `ObserveTarget` + `StraceObserver` (dev/demo) |
@@ -101,6 +103,42 @@ implementation -- `GVisorBackend` (`Strong` tier) and `MicroVMBackend`
 (`Max` tier) are future work behind the same three methods, per the
 README's existing roadmap.
 
+## Provenance exports and attestation
+
+`asr/provenance.py`'s graph (`to_json`/`to_dot`) is unchanged and still
+what `security.json` and the demo's `.dot` rendering use. Two additive
+exports sit next to it, per docs/RFC-002-architecture-v2.md #6:
+
+- **`provenance-prov.json`** (`provenance_export.to_prov_o`): the same
+  graph in W3C PROV-O vocabulary (`prov:Entity`/`prov:Activity`/
+  `prov:Agent`). Taint and decision have no PROV-O equivalent -- PAAC is
+  this project's own contribution -- so they ride along as an `asr:`
+  extension. `derived_from` (now an explicit field on graph edges, was
+  only implicit in `mediator._input_taint` before) becomes
+  `prov:wasInformedBy` between activities, giving taint-propagation
+  lineage a standard shape an external PROV consumer can walk.
+- **`attestation.json`** (`provenance_export.to_intoto_statement`): an
+  unsigned in-toto Statement whose subject digest is the canonical
+  (RFC-8785-flavored) SHA-256 of the same report object written to
+  `security.json`. `predicateType` is project-specific -- no existing
+  standard predicate models "an AI sandbox runtime's per-action policy
+  decisions"; SLSA's provenance predicate is about build provenance, a
+  different concept.
+
+Both are written unconditionally by `reporter.write_report()` -- they're
+deterministic and local, no network. **Signing is not.**
+`asr/attest_sigstore.py` wraps Sigstore's keyless flow (cosign/Fulcio/
+Rekor) behind `check_capability()` + `sign_statement()`, invoked only via
+`asr attest --in attestation.json --sign`, never automatically. Two
+reasons this stayed opt-in rather than wired into `run_live`/CI like the
+eBPF observer was: keyless signing needs an OIDC identity this dev/test
+environment doesn't have, and Rekor's transparency log is public and
+append-only -- signing throwaway demo/test data on every run would
+permanently publish it. `sign_statement()`'s call against the `sigstore`
+package is written to the best available understanding of its API but,
+like `observer_ebpf.py`'s BPF program, **has not been exercised against a
+real install** -- see that module's docstring.
+
 ## Scenario gradient (deterministic verdicts)
 
 The same default-deny policy produces three different verdicts from behavior
@@ -142,11 +180,22 @@ Covered by `tests/test_scenarios.py`.
   between the container starting and the BPF program attaching (unlike
   strace, which starts capturing as part of the container's own command).
   See the class docstring in `observer_ebpf.py`.
+- **`attest_sigstore.sign_statement()` has not been exercised against a
+  real `sigstore` install.** The package couldn't be installed/run in the
+  sandboxed dev environment this was written in (no OIDC identity
+  available even though network access to Sigstore's public services
+  was); `check_capability()` and the error paths around it are
+  unit-tested, the actual signing call is not. Needs a smoke test against
+  a pinned `sigstore` version -- e.g. from a GitHub Actions job with
+  `permissions: id-token: write` -- before being relied on.
+- `provenance_export.canonicalize()` is RFC 8785-compatible for this
+  project's own data shapes (no floats appear anywhere in a report or
+  provenance graph), not a general-purpose implementation of the spec.
 
 ## Test layout
 
-- `tests/test_{audit,policy,permission,provenance,risk,mediator,observer,observer_ebpf,sandbox_config,isolation}.py`
-  — pure unit tests (no Docker, no BPF privilege required).
+- `tests/test_{audit,policy,permission,provenance,provenance_export,risk,mediator,observer,observer_ebpf,sandbox_config,isolation,attest_sigstore,cli_attest}.py`
+  — pure unit tests (no Docker, no BPF privilege, no network required).
 - `tests/test_e2e.py` — offline end-to-end (no Docker), always green.
 - `tests/test_sandbox.py`, `tests/test_e2e_live.py` — integration tests,
   skipped without Docker.
