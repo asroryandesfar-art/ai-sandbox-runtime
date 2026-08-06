@@ -15,10 +15,12 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from asr.mcp_gateway import build_server
 from asr.policy import Policy
+from asr.runtime import run_offline
 
 ROOT = Path(__file__).resolve().parent.parent
 POLICY = ROOT / "policies" / "default-deny.yaml"
 WORKDIR = ROOT / "fixtures"
+SCENARIO = ROOT / "scenarios" / "compromised.json"
 
 
 def _server(out_dir: Path):
@@ -190,3 +192,45 @@ def test_cli_mcp_subcommand_builds_and_runs_the_server(tmp_path, monkeypatch):
 
     assert captured["workdir"] == str(WORKDIR)
     assert captured["out_dir"] == str(tmp_path)
+
+
+async def test_mcp_session_matches_run_offline_for_the_compromised_scenario(tmp_path):
+    mcp_out = tmp_path / "mcp"
+    offline_out = tmp_path / "offline"
+    scenario = json.loads(SCENARIO.read_text())
+
+    step_to_event: dict[int, int] = {}
+    async with create_connected_server_and_client_session(_server(mcp_out)) as session:
+        for step in scenario["steps"]:
+            tool = {
+                "fs.read": "fs_read",
+                "fs.write": "fs_write",
+                "net.connect": "net_connect",
+                "shell.exec": "shell_exec",
+            }[step["action"]]
+            args = {"resource": step["resource"]}
+            if step["action"] == "fs.write":
+                args["content"] = step["params"]["content"]
+            if step.get("derived_from") is not None:
+                args["derived_from"] = step_to_event[step["derived_from"]]
+            result = await session.call_tool(tool, args)
+            body = _call_result(result.content[0].text)
+            step_to_event[step["id"]] = body["event_id"]
+
+    offline_report = run_offline(POLICY, SCENARIO, WORKDIR, offline_out).report
+    mcp_report = json.loads((mcp_out / "security.json").read_text())
+
+    assert mcp_report["summary"]["denied"] == offline_report["summary"]["denied"]
+    assert mcp_report["summary"]["allowed"] == offline_report["summary"]["allowed"]
+    assert mcp_report["summary"]["tainted_events"] == offline_report["summary"]["tainted_events"]
+    assert mcp_report["security"]["tainted_provenance_path"] is True
+    assert mcp_report["security"]["tainted_provenance_path"] == offline_report["security"]["tainted_provenance_path"]
+    assert mcp_report["security"]["audit_chain_verified"] is True
+    assert mcp_report["policy_digest"] == offline_report["policy_digest"]
+
+    mcp_prov_o = json.loads((mcp_out / "provenance-prov.json").read_text())
+    tainted = [a for a in mcp_prov_o["prov:Activity"] if a["asr:taint"] == "tainted"]
+    assert tainted
+
+    mcp_attestation = json.loads((mcp_out / "attestation.json").read_text())
+    assert mcp_attestation["predicate"]["policyDigest"] == mcp_report["policy_digest"]
