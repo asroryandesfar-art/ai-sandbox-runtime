@@ -144,17 +144,29 @@ async def test_report_reflects_every_call_not_just_the_last(tmp_path):
 
 
 def test_cli_mcp_subcommand_builds_and_runs_the_server(tmp_path, monkeypatch):
-    """Doesn't actually block on stdio -- patches FastMCP.run to prove
-    cli.py wires --policy/--workdir/--out into build_server() correctly
-    without needing a real stdio client attached to the test process."""
+    """Doesn't actually block on stdio -- patches asr.mcp_gateway.build_server
+    (not FastMCP.run) to prove cli.py threads --policy/--workdir/--out into
+    build_server() with the correct argument order and values. Patching
+    build_server() works because cli.py's `from .mcp_gateway import
+    build_server` is a lazy import resolved at call time inside the
+    `if args.cmd == "mcp":` block, so it picks up this monkeypatch."""
     import asr.cli as cli_mod
+    import asr.mcp_gateway as mcp_gateway_mod
+    from asr.policy import Policy
 
     captured = {}
 
-    def fake_run(self, transport="stdio"):
-        captured["transport"] = transport
+    class FakeServer:
+        def run(self, transport="stdio"):
+            captured["transport"] = transport
 
-    monkeypatch.setattr("mcp.server.fastmcp.FastMCP.run", fake_run)
+    def fake_build_server(policy, workdir, out_dir):
+        captured["policy"] = policy
+        captured["workdir"] = workdir
+        captured["out_dir"] = out_dir
+        return FakeServer()
+
+    monkeypatch.setattr(mcp_gateway_mod, "build_server", fake_build_server)
 
     rc = cli_mod.main(
         [
@@ -170,3 +182,11 @@ def test_cli_mcp_subcommand_builds_and_runs_the_server(tmp_path, monkeypatch):
 
     assert rc == 0
     assert captured["transport"] == "stdio"
+
+    expected_policy = Policy.from_file(POLICY)
+    assert isinstance(captured["policy"], Policy)
+    assert captured["policy"].digest() == expected_policy.digest()
+    assert captured["policy"].default == expected_policy.default
+
+    assert captured["workdir"] == str(WORKDIR)
+    assert captured["out_dir"] == str(tmp_path)
