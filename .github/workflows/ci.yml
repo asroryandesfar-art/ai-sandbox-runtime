@@ -28,7 +28,7 @@ jobs:
           cache-dependency-path: poc/pyproject.toml
       - name: Install
         working-directory: poc
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,mcp]"
       - name: Unit tests
         working-directory: poc
         run: make unit
@@ -45,7 +45,7 @@ jobs:
           cache-dependency-path: poc/pyproject.toml
       - name: Install
         working-directory: poc
-        run: pip install -e ".[dev]"
+        run: pip install -e ".[dev,mcp]"
       - name: Show Docker info
         run: docker version && docker info --format 'server={{.ServerVersion}}'
       - name: Integration tests (sandbox substrate + live end-to-end)
@@ -79,7 +79,7 @@ jobs:
           sudo apt-get install -y bpfcc-tools python3-bpfcc
       - name: Install project against system python3 (so it can see bcc)
         working-directory: poc
-        run: sudo python3 -m pip install --break-system-packages -e ".[dev]"
+        run: sudo python3 -m pip install --break-system-packages -e ".[dev,mcp]"
       - name: Show Docker info
         run: docker version && docker info --format 'server={{.ServerVersion}}'
       - name: eBPF capability on this runner
