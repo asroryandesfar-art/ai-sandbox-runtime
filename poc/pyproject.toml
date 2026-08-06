@@ -19,8 +19,14 @@ dev = ["pytest>=7", "pytest-asyncio>=0.24"]
 attest = ["sigstore"]
 # Only needed for `asr mcp` (asr/mcp_gateway.py). Not a dependency of
 # anything on the default run_offline()/run_live() path -- imported
-# lazily inside that module only.
-mcp = ["mcp"]
+# lazily inside that module only. Pinned below 2.0.0: mcp 2.0.0 removed
+# mcp.shared.memory.create_connected_server_and_client_session, which
+# tests/test_mcp_gateway.py's in-process protocol tests depend on --
+# discovered when a fresh CI install pulled 2.0.0 and broke test
+# collection (verified working against 1.28.1). Migrating to 2.x is
+# separate follow-up work, not done blind against an API this project
+# hasn't run its test suite against.
+mcp = ["mcp<2.0.0"]
 
 [project.scripts]
 asr = "asr.cli:main"
