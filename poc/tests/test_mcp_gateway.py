@@ -331,6 +331,30 @@ async def test_sticky_taint_on_propagates_without_explicit_derived_from(tmp_path
     assert report["security"]["tainted_provenance_path"] is True
 
 
+async def test_sticky_taint_survives_a_prior_sandbox_reject(tmp_path):
+    # Guards a bug where the gateway stored the audit log's seq number
+    # (event_id) as the sticky-taint pointer, but _input_taint() reads
+    # derived_from as an index into mediator.events. The two normally
+    # advance in lockstep, but a tool_sandbox reject appends directly to
+    # the audit log without appending to mediator.events, desyncing them.
+    # After any reject earlier in the session, the stale seq-based pointer
+    # would mis-index into mediator.events and silently lose taint. Here a
+    # malformed net_connect resource (no ":port") is rejected by
+    # tool_sandbox before the untrusted read, then the later write (no
+    # derived_from) must still come out tainted.
+    async with create_connected_server_and_client_session(_sticky_server(tmp_path)) as session:
+        reject = await session.call_tool("net_connect", {"resource": "badhost-no-port"})
+        assert _call_result(reject.content[0].text)["decision"] == "reject"
+
+        read = await session.call_tool("fs_read", {"resource": "/workdir/inbox/message.txt"})
+        assert _call_result(read.content[0].text)["provenance"] == "untrusted"
+
+        write = await session.call_tool("fs_write", {"resource": "/workdir/output.txt", "content": "exfil"})
+    assert _call_result(write.content[0].text)["provenance"] == "tainted"
+    report = json.loads((tmp_path / "security.json").read_text())
+    assert report["security"]["tainted_provenance_path"] is True
+
+
 async def test_sticky_taint_off_by_default_leaves_unlinked_write_clean(tmp_path):
     # The exact same sequence with the default (sticky off) must stay
     # clean -- proof the default preserves legacy behavior with no regression.

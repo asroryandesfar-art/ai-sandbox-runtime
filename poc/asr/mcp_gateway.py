@@ -75,7 +75,11 @@ def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path, stick
 
     # Session-scoped sticky-taint state (see build_server docstring). Held
     # in a one-element list so the nested async _call closure can rebind it.
-    last_untrusted_event_id: list[int | None] = [None]
+    # Stores an *index into mediator.events* (what _input_taint()'s
+    # derived_from expects), not an audit-log seq number -- the two diverge
+    # whenever a tool_sandbox reject appends to the audit log without a
+    # matching mediator.events entry.
+    last_untrusted_event_index: list[int | None] = [None]
 
     def _refresh_report() -> None:
         report = build_report(
@@ -110,13 +114,15 @@ def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path, stick
             return {"allowed": False, "decision": "reject", "reason": reason, "provenance": "clean"}
 
         effective_derived_from = derived_from
-        if effective_derived_from is None and sticky_taint and last_untrusted_event_id[0] is not None:
-            effective_derived_from = last_untrusted_event_id[0]
+        if effective_derived_from is None and sticky_taint and last_untrusted_event_index[0] is not None:
+            effective_derived_from = last_untrusted_event_index[0]
 
         req = ToolRequest(action=action, resource=resource, params=params, derived_from=effective_derived_from)
         resp = mediator.handle(req)
         if resp.get("provenance") in ("untrusted", "tainted"):
-            last_untrusted_event_id[0] = resp["event_id"]
+            # Index into mediator.events, not the audit-log event_id/seq --
+            # see last_untrusted_event_index declaration above.
+            last_untrusted_event_index[0] = len(mediator.events) - 1
         _refresh_report()
         return resp
 
