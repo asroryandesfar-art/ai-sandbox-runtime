@@ -669,21 +669,26 @@ In `poc/docs/poc-design.md`, immediately after the `## MCP gateway` section (bef
 `asr/tool_sandbox.py`'s `check(action, resource, params) -> (bool, reason)`
 runs in `mcp_gateway.py`'s `_call()` before a `ToolRequest` is ever
 constructed. It mirrors `Policy.allows()`'s `(bool, reason)` shape by
-convention, and closes two gaps the MCP gateway alone left open:
+convention. Its main job is content scanning; argument-shape validation
+is a smaller secondary benefit:
 
-- A resource shaped like a path-traversal attempt
-  (`/workdir/../../etc/passwd`) passes the `/workdir/` prefix check
-  policy rules match against, gets allowed by policy, and only then
-  hits `mediator._resolve()`'s traversal guard -- which raises an
-  uncaught `SecurityError`. `check()` doesn't duplicate traversal
-  detection (that stays `mediator._resolve()`'s job); it catches the
-  cheaper, more common case of a resource that doesn't even start with
-  `/workdir/`, turning what would otherwise be a generic `isError` into
-  a clean, audited rejection.
 - `fs_write`'s `content` is scanned against a small, high-precision
   regex list (AWS access keys, PEM private key headers, GitHub/Slack
   tokens) -- not entropy-based, to keep false positives near zero and
-  every case deterministically testable.
+  every case deterministically testable. This is the layer that catches
+  an agent tricked (via prompt injection) into writing a credential into
+  an accessible file, even when static policy would allow the write.
+- Argument shape: `fs_write` content size is capped; `net_connect`
+  must be `host:port`; `shell_exec` must be non-empty. These turn a few
+  would-be downstream errors into clean, audited rejections.
+
+`check()` deliberately does **not** gate `fs_read`/`fs_write` on resource
+shape. An out-of-`/workdir` path like `/etc/shadow` is left to the
+mediator/policy, which already denies it as a clean `explicit-deny` --
+the PoC's core security demonstration. (An earlier draft added a
+`/workdir` prefix rule here; it was removed after it was found to
+intercept that policy decision and mislabel it, while not actually
+closing any real gap -- see the spec's "Revision" section.)
 
 A rejection never reaches the Mediator: it's logged directly to the
 gateway's `AuditLog` (same instance, called directly rather than
@@ -696,8 +701,9 @@ decisions. `mediator.py`/`permission.py` are untouched.
 See docs/superpowers/specs/2026-08-06-tool-sandbox-design.md for the
 full design, including what's deliberately out of scope (a generic
 proxy in front of third-party MCP servers, scanning `fs_read`'s actual
-content since it isn't returned today, and `MODIFY`/`ESCALATE` decision
-kinds for human-in-the-loop review of flagged content).
+content since it isn't returned today, the deferred traversal-containment
+edge, and `MODIFY`/`ESCALATE` decision kinds for human-in-the-loop
+review of flagged content).
 ```
 
 - [ ] **Step 3: Update "Test layout"**
