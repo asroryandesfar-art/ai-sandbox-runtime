@@ -163,7 +163,7 @@ def test_cli_mcp_subcommand_builds_and_runs_the_server(tmp_path, monkeypatch):
         def run(self, transport="stdio"):
             captured["transport"] = transport
 
-    def fake_build_server(policy, workdir, out_dir, sticky_taint=False):
+    def fake_build_server(policy, workdir, out_dir, sticky_taint=False, approval_timeout_seconds=300.0):
         captured["policy"] = policy
         captured["workdir"] = workdir
         captured["out_dir"] = out_dir
@@ -419,7 +419,7 @@ def test_cli_mcp_sticky_taint_flag_threads_into_build_server(tmp_path, monkeypat
 
     captured = {}
 
-    def fake_build_server(policy, workdir, out_dir, sticky_taint=False):
+    def fake_build_server(policy, workdir, out_dir, sticky_taint=False, approval_timeout_seconds=300.0):
         captured["sticky_taint"] = sticky_taint
 
         class _Fake:
@@ -533,3 +533,88 @@ async def test_escalate_and_final_reject_are_excluded_from_summary_counts(tmp_pa
     audit_lines = (tmp_path / "audit.jsonl").read_text().strip().splitlines()
     decisions = [json.loads(line)["record"]["decision"] for line in audit_lines]
     assert decisions == ["escalate", "reject"]
+
+
+# --- `asr approve` CLI (docs/superpowers/plans/2026-08-08-mcp-human-approval.md) ---
+
+
+def test_cli_mcp_approval_timeout_flag_threads_into_build_server(tmp_path, monkeypatch):
+    import asr.mcp_gateway as mcp_gateway_mod
+
+    captured = {}
+
+    def fake_build_server(policy, workdir, out_dir, sticky_taint=False, approval_timeout_seconds=300.0):
+        captured["approval_timeout_seconds"] = approval_timeout_seconds
+
+        class _Fake:
+            def run(self, transport="stdio"):
+                pass
+
+        return _Fake()
+
+    monkeypatch.setattr(mcp_gateway_mod, "build_server", fake_build_server)
+
+    import asr.cli as cli_mod
+
+    rc = cli_mod.main(
+        ["mcp", "--policy", str(POLICY), "--workdir", str(WORKDIR), "--out", str(tmp_path), "--approval-timeout", "42"]
+    )
+    assert rc == 0
+    assert captured["approval_timeout_seconds"] == 42.0
+
+    rc = cli_mod.main(["mcp", "--policy", str(POLICY), "--workdir", str(WORKDIR), "--out", str(tmp_path)])
+    assert rc == 0
+    assert captured["approval_timeout_seconds"] == 300.0
+
+
+def test_cli_approve_writes_a_decision_file(tmp_path, capsys):
+    import asr.cli as cli_mod
+
+    pending_dir = tmp_path / "pending"
+    pending_dir.mkdir()
+    (pending_dir / "0.json").write_text(json.dumps({"id": 0, "action": "fs.write", "resource": "/workdir/x", "reason": "content-scan: possible secret (aws-access-key)", "requested_at": "now"}))
+
+    rc = cli_mod.main(["approve", "--out", str(tmp_path), "0", "--decision", "allow", "--approver", "op", "--reason", "looks fine"])
+
+    assert rc == 0
+    written = json.loads((pending_dir / "0.decision.json").read_text())
+    assert written == {"decision": "allow", "approver": "op", "reason": "looks fine"}
+    printed = json.loads(capsys.readouterr().out)
+    assert printed == {"resolved": True, "id": 0, "decision": "allow"}
+
+
+def test_cli_approve_missing_id_or_decision_is_an_error(tmp_path, capsys):
+    import asr.cli as cli_mod
+
+    rc = cli_mod.main(["approve", "--out", str(tmp_path)])
+
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "error" in err
+
+
+def test_cli_approve_list_shows_only_unresolved_items(tmp_path, capsys):
+    import asr.cli as cli_mod
+
+    pending_dir = tmp_path / "pending"
+    pending_dir.mkdir()
+    (pending_dir / "0.json").write_text(json.dumps({"id": 0, "action": "fs.write", "resource": "/workdir/a", "reason": "content-scan: possible secret (aws-access-key)", "requested_at": "t0"}))
+    (pending_dir / "1.json").write_text(json.dumps({"id": 1, "action": "fs.write", "resource": "/workdir/b", "reason": "content-scan: possible secret (github-token)", "requested_at": "t1"}))
+    (pending_dir / "1.decision.json").write_text(json.dumps({"decision": "deny", "approver": "op", "reason": "no"}))
+
+    rc = cli_mod.main(["approve", "--out", str(tmp_path), "--list"])
+
+    assert rc == 0
+    items = json.loads(capsys.readouterr().out)
+    assert len(items) == 1
+    assert items[0]["id"] == 0
+    assert items[0]["resource"] == "/workdir/a"
+
+
+def test_cli_approve_list_empty_when_no_pending_dir(tmp_path, capsys):
+    import asr.cli as cli_mod
+
+    rc = cli_mod.main(["approve", "--out", str(tmp_path), "--list"])
+
+    assert rc == 0
+    assert json.loads(capsys.readouterr().out) == []

@@ -64,6 +64,26 @@ def _build_parser() -> argparse.ArgumentParser:
         "file is read, later actions without an explicit derived_from are treated "
         "as tainted (default off; for real MCP clients that don't thread derived_from)",
     )
+    mcp_cmd.add_argument(
+        "--approval-timeout",
+        type=float,
+        default=300.0,
+        dest="approval_timeout",
+        help="seconds to wait for `asr approve` to resolve a tool_sandbox secret-scan "
+        "escalation before denying it (default: 300; fail closed on timeout)",
+    )
+
+    approve_cmd = sub.add_parser(
+        "approve",
+        help="Resolve a pending MCP tool-sandbox escalation, or list pending ones "
+        "(see `asr mcp --approval-timeout`)",
+    )
+    approve_cmd.add_argument("--out", required=True, help="Same --out directory the running `asr mcp` server uses")
+    approve_cmd.add_argument("id", nargs="?", default=None, type=int, help="Pending item id (the audit seq number)")
+    approve_cmd.add_argument("--decision", choices=["allow", "deny"], default=None, help="Resolve the given id with this decision")
+    approve_cmd.add_argument("--reason", default=None, help="Optional reason recorded with the decision")
+    approve_cmd.add_argument("--approver", default=None, help="Optional approver name/id recorded with the decision")
+    approve_cmd.add_argument("--list", action="store_true", help="List pending items instead of resolving one")
     return p
 
 
@@ -130,8 +150,42 @@ def main(argv: list[str] | None = None) -> int:
         from .policy import Policy
 
         policy = Policy.from_file(args.policy)
-        server = build_server(policy, args.workdir, args.out, sticky_taint=args.sticky_taint)
+        server = build_server(
+            policy,
+            args.workdir,
+            args.out,
+            sticky_taint=args.sticky_taint,
+            approval_timeout_seconds=args.approval_timeout,
+        )
         server.run(transport="stdio")
+        return 0
+
+    if args.cmd == "approve":
+        pending_dir = Path(args.out) / "pending"
+
+        if args.list:
+            items = []
+            if pending_dir.exists():
+                for pending_file in sorted(pending_dir.glob("*.json")):
+                    if pending_file.name.endswith(".decision.json"):
+                        continue
+                    decision_file = pending_dir / f"{pending_file.stem}.decision.json"
+                    if decision_file.exists():
+                        continue
+                    items.append(json.loads(pending_file.read_text()))
+            print(json.dumps(items, indent=2))
+            return 0
+
+        if args.id is None or args.decision is None:
+            print("error: provide an id and --decision, or use --list", file=sys.stderr)
+            return 2
+
+        pending_dir.mkdir(parents=True, exist_ok=True)
+        decision_file = pending_dir / f"{args.id}.decision.json"
+        decision_file.write_text(
+            json.dumps({"decision": args.decision, "approver": args.approver, "reason": args.reason}, indent=2)
+        )
+        print(json.dumps({"resolved": True, "id": args.id, "decision": args.decision}, indent=2))
         return 0
 
     return 1
