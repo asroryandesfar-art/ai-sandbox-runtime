@@ -86,6 +86,9 @@ export interface AsrClientOptions {
   workdir: string;
   outDir: string;
   pythonPath?: string;              // default "python3"
+  cwd?: string;                     // passthrough to StdioClientTransport's own
+                                     // cwd option (undefined inherits the caller's
+                                     // cwd, matching that option's own default)
   stickyTaint?: boolean;            // default false, mirrors --sticky-taint
   approvalTimeoutSeconds?: number;  // default 300, mirrors --approval-timeout
 }
