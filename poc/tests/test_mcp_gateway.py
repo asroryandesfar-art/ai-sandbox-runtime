@@ -162,10 +162,11 @@ def test_cli_mcp_subcommand_builds_and_runs_the_server(tmp_path, monkeypatch):
         def run(self, transport="stdio"):
             captured["transport"] = transport
 
-    def fake_build_server(policy, workdir, out_dir):
+    def fake_build_server(policy, workdir, out_dir, sticky_taint=False):
         captured["policy"] = policy
         captured["workdir"] = workdir
         captured["out_dir"] = out_dir
+        captured["sticky_taint"] = sticky_taint
         return FakeServer()
 
     monkeypatch.setattr(mcp_gateway_mod, "build_server", fake_build_server)
@@ -367,3 +368,34 @@ async def test_explicit_derived_from_is_honored_under_sticky_taint(tmp_path):
     # derived_from points at the clean read (event 0), so the write is clean
     # -- the explicit link won over the session's sticky untrusted state.
     assert _call_result(write.content[0].text)["provenance"] == "clean"
+
+
+def test_cli_mcp_sticky_taint_flag_threads_into_build_server(tmp_path, monkeypatch):
+    # Patch build_server to capture the sticky_taint value cli.py passes,
+    # without starting a real stdio server. Same approach as the existing
+    # --policy/--workdir/--out threading test.
+    import asr.mcp_gateway as mcp_gateway_mod
+
+    captured = {}
+
+    def fake_build_server(policy, workdir, out_dir, sticky_taint=False):
+        captured["sticky_taint"] = sticky_taint
+
+        class _Fake:
+            def run(self, transport="stdio"):
+                captured["transport"] = transport
+
+        return _Fake()
+
+    monkeypatch.setattr(mcp_gateway_mod, "build_server", fake_build_server)
+
+    import asr.cli as cli_mod
+
+    rc = cli_mod.main(["mcp", "--policy", str(POLICY), "--workdir", str(WORKDIR), "--out", str(tmp_path), "--sticky-taint"])
+    assert rc == 0
+    assert captured["sticky_taint"] is True
+
+    captured.clear()
+    rc = cli_mod.main(["mcp", "--policy", str(POLICY), "--workdir", str(WORKDIR), "--out", str(tmp_path)])
+    assert rc == 0
+    assert captured["sticky_taint"] is False

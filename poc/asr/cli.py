@@ -57,6 +57,13 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_cmd.add_argument("--policy", required=True, help="Path to policy YAML")
     mcp_cmd.add_argument("--workdir", required=True, help="Host path mapped to /workdir/... resource paths")
     mcp_cmd.add_argument("--out", default="reports", help="Output directory for reports (rewritten after every tool call)")
+    mcp_cmd.add_argument(
+        "--sticky-taint",
+        action="store_true",
+        help="propagate taint across a session automatically: once an untrusted "
+        "file is read, later actions without an explicit derived_from are treated "
+        "as tainted (default off; for real MCP clients that don't thread derived_from)",
+    )
     return p
 
 
@@ -123,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         from .policy import Policy
 
         policy = Policy.from_file(args.policy)
-        server = build_server(policy, args.workdir, args.out)
+        server = build_server(policy, args.workdir, args.out, sticky_taint=args.sticky_taint)
         server.run(transport="stdio")
         return 0
 
