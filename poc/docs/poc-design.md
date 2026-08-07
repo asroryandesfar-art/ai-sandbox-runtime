@@ -270,6 +270,30 @@ content since it isn't returned today, the deferred traversal-containment
 edge, and `MODIFY`/`ESCALATE` decision kinds for human-in-the-loop
 review of flagged content).
 
+## Session sticky-taint (MCP, opt-in)
+
+`asr mcp --sticky-taint` (or `build_server(..., sticky_taint=True)`, default
+**off**) makes PAAC work for real MCP clients that never thread
+`derived_from`. Today taint propagates only along explicit `derived_from`
+links; a client like Claude Desktop won't set them, so the signature
+attack PAAC exists to catch -- read a poisoned `/workdir/inbox/**` message,
+then write/exfiltrate -- goes undetected through the gateway.
+
+With the flag on, the gateway tracks the session's last untrusted event and
+injects it as a synthetic `derived_from` for any call without an explicit
+one, so the mediator's existing `_input_taint()` marks the downstream
+action tainted. It is **sticky for the whole session** (reading clean data
+afterward does not cleanse it) and **uniform** (applies to any un-linked
+action, not just privileged ones) -- matching PAAC's "conservative
+over-approximation" stance: once the agent's context has ingested the
+poisoned message, everything it does afterward is suspect.
+
+Off by default so behavior and MCP-vs-`run_offline` parity are unchanged;
+an explicit client-provided `derived_from` always wins. No changes to
+`mediator.py`/`permission.py` -- the gateway only chooses which
+`derived_from` to pass. See
+docs/superpowers/specs/2026-08-07-mcp-sticky-taint-design.md.
+
 ## Scenario gradient (deterministic verdicts)
 
 The same default-deny policy produces three different verdicts from behavior

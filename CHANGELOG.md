@@ -83,12 +83,21 @@ docs/superpowers/specs/2026-08-06-tool-sandbox-design.md).
   to the same audit trail but excluded from `summary.allowed`/
   `summary.denied` (which stay a pure reflection of policy decisions).
   No changes to `mediator.py`/`permission.py`.
+- `asr mcp --sticky-taint` (`build_server(..., sticky_taint=True)`, default
+  off): opt-in session-scoped taint propagation so PAAC catches indirect
+  prompt injection for real MCP clients that don't set `derived_from`. The
+  gateway injects the session's last untrusted event id as a synthetic
+  `derived_from`; the mediator's existing `_input_taint()` does the rest.
+  No changes to `mediator.py`/`permission.py`; default off preserves
+  MCP-vs-`run_offline` parity.
 
 ### Test coverage
-- 187 unit/integration tests (was 160): ... plus
+- 192 unit/integration tests (was 160): ... plus
   asr/tool_sandbox.py's schema-validation/secret-scanning unit tests
   and the MCP gateway's reject-path integration tests (audit logged,
-  summary counts unaffected, legitimate calls unchanged).
+  summary counts unaffected, legitimate calls unchanged), plus the MCP
+  gateway's session sticky-taint tests (on/off, explicit-derived_from
+  wins, clean-session-stays-clean, CLI flag threading).
 - 9 integration tests (was 8): added `test_e2e_live_ebpf.py`, mirroring the
   strace live E2E test's assertions under `observer_mode="ebpf"` to prove
   behavioral parity.
