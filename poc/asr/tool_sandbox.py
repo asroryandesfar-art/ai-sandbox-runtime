@@ -14,6 +14,10 @@ check() runs before mediator.handle() and mirrors Policy.allows()'s
 (bool, reason) shape by convention. A False result means the caller
 (asr/mcp_gateway.py's _call()) never constructs a ToolRequest or calls
 the mediator at all.
+
+fs.write content-scan hits specifically (not content-size) can instead be
+escalated for human review -- see requires_escalation() and
+docs/superpowers/specs/2026-08-08-mcp-human-approval-design.md.
 """
 
 from __future__ import annotations
@@ -58,6 +62,24 @@ def _scan_content(action: str, params: dict) -> tuple[bool, str]:
         if pattern.search(content):
             return False, f"content-scan: possible secret ({name})"
     return True, ""
+
+
+def requires_escalation(action: str, params: dict) -> bool:
+    """True only for an fs.write whose content matched a secret pattern --
+    the one check() failure this project routes to human review instead of
+    an outright reject. Content-size, net.connect shape, and shell.exec
+    non-empty violations always stay hard rejects: they aren't the kind of
+    thing a human reviews case-by-case. Pure, synchronous, no I/O -- does
+    not call check() itself; the caller (asr/mcp_gateway.py's _call())
+    already has check()'s result and calls this only when it failed.
+    """
+    if action != "fs.write":
+        return False
+    content = params.get("content", "")
+    size = len(content.encode("utf-8"))
+    if size > MAX_CONTENT_BYTES:
+        return False
+    return any(pattern.search(content) for _, pattern in _SECRET_PATTERNS)
 
 
 def check(action: str, resource: str, params: dict) -> tuple[bool, str]:

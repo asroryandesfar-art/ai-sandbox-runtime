@@ -3,7 +3,7 @@ involved. See docs/superpowers/specs/2026-08-06-tool-sandbox-design.md."""
 
 import pytest
 
-from asr.tool_sandbox import check
+from asr.tool_sandbox import check, requires_escalation
 
 # --- fs.read / fs.write: resource shape is the mediator/policy's job ---
 
@@ -150,3 +150,31 @@ def test_content_scan_only_applies_to_fs_write(action):
     # numeric) -- the point is it must never fail with a content-scan reason.
     if not ok:
         assert not reason.startswith("content-scan")
+
+
+# --- requires_escalation() (docs/superpowers/plans/2026-08-08-mcp-human-approval.md) ---
+
+
+def test_requires_escalation_true_for_fs_write_with_secret():
+    assert requires_escalation("fs.write", {"content": "key=AKIAABCDEFGHIJKLMNOP"}) is True
+
+
+def test_requires_escalation_false_for_fs_write_without_secret():
+    assert requires_escalation("fs.write", {"content": "just some normal text"}) is False
+
+
+def test_requires_escalation_false_for_fs_write_oversized_content():
+    # A content-size violation is a hard reject, never an escalation, even
+    # if the (very long) content happens to also contain a secret pattern.
+    over = "AKIAABCDEFGHIJKLMNOP" + "x" * 1_000_001
+    assert requires_escalation("fs.write", {"content": over}) is False
+
+
+def test_requires_escalation_false_for_missing_content():
+    assert requires_escalation("fs.write", {}) is False
+
+
+def test_requires_escalation_false_for_non_fs_write_actions():
+    assert requires_escalation("fs.read", {}) is False
+    assert requires_escalation("net.connect", {}) is False
+    assert requires_escalation("shell.exec", {}) is False
