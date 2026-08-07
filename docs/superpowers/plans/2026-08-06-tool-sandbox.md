@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - No changes to `mediator.py`, `permission.py`, `policy.py`, `audit.py`, `provenance.py`, `provenance_export.py`, `pdp.py`. This plan only creates `asr/tool_sandbox.py` and modifies `asr/mcp_gateway.py`.
-- `check()` is pure: synchronous, no I/O, no imports beyond stdlib `re` and `asr.mediator.WORKDIR_PREFIX`.
+- `check()` is pure: synchronous, no I/O, no imports beyond stdlib `re` (post-revision -- see the next bullet; the original draft also imported `asr.mediator.WORKDIR_PREFIX`, now removed).
 - **Revised 2026-08-07** (see `docs/superpowers/specs/2026-08-06-tool-sandbox-design.md` "Revision"): the `fs_read`/`fs_write` "resource must start with `/workdir`" schema rule was **dropped** — it harmfully intercepted `/etc/shadow` reads that the mediator already handles as a clean `explicit-deny`, and its stated traversal-`SecurityError` rationale was false. `check()` no longer imports or references `WORKDIR_PREFIX`. Out-of-`/workdir` paths stay the mediator/policy's job.
 - Check order inside `check()` is deterministic: for `fs_write`, content-size validation first, then content scanning, patterns checked in the table order below, first match wins. (Non-`fs_write` actions have only their own single shape rule.)
 - A `check()` failure never constructs a `ToolRequest` and never calls `mediator.handle()`. The rejection is logged via `audit.append({...})` directly (the same `AuditLog` instance `build_server()` already owns), with `"decision": "reject"` -- never `"deny"`, so it's never conflated with a policy decision.
@@ -32,7 +32,9 @@ _SECRET_PATTERNS = [
 ]
 ```
 
-`WORKDIR_PREFIX` is imported from `asr.mediator` (value `"/workdir"`), never hardcoded.
+(The original draft imported `WORKDIR_PREFIX` from `asr.mediator` for the
+`fs_read`/`fs_write` prefix rule; that rule and import were removed in
+Task 1b — see the "Revised 2026-08-07" note above.)
 
 ---
 
