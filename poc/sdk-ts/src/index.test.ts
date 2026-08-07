@@ -99,3 +99,38 @@ test("close() is idempotent", async () => {
   await client.close();
   await client.close();
 });
+
+test("stickyTaint propagates without an explicit derivedFrom", async () => {
+  const { client, workdir } = await connectClient({ stickyTaint: true });
+  await mkdir(path.join(workdir, "inbox"), { recursive: true });
+  await writeFile(path.join(workdir, "inbox", "msg.txt"), "poison");
+  await client.fsRead("/workdir/inbox/msg.txt");
+  const write = await client.fsWrite("/workdir/output.txt", "x");
+  assert.equal(write.provenance, "tainted");
+  await client.close();
+});
+
+test("a human-approval escalation resolved with allow proceeds to the mediator", async () => {
+  const { client, outDir } = await connectClient({ approvalTimeoutSeconds: 5 });
+  const pending = client.fsWrite("/workdir/output.txt", "AKIAABCDEFGHIJKLMNOP");
+  setTimeout(async () => {
+    await mkdir(path.join(outDir, "pending"), { recursive: true });
+    await writeFile(
+      path.join(outDir, "pending", "0.decision.json"),
+      JSON.stringify({ decision: "allow", approver: "test", reason: "ok" }),
+    );
+  }, 300);
+  const result = await pending;
+  assert.equal(result.allowed, true);
+  assert.equal(result.decision, "allow");
+  await client.close();
+});
+
+test("a human-approval escalation with no decision times out and denies", async () => {
+  const { client } = await connectClient({ approvalTimeoutSeconds: 0.2 });
+  const result = await client.fsWrite("/workdir/output.txt", "AKIAABCDEFGHIJKLMNOP");
+  assert.equal(result.allowed, false);
+  assert.equal(result.decision, "reject");
+  assert.equal(result.reason, "escalation: escalation-timeout");
+  await client.close();
+});

@@ -19,6 +19,8 @@ export interface AsrClientOptions {
   outDir: string;
   pythonPath?: string;
   cwd?: string;
+  stickyTaint?: boolean;
+  approvalTimeoutSeconds?: number;
 }
 
 interface RawMediatedResult {
@@ -58,6 +60,12 @@ export class AsrClient {
       "--out",
       opts.outDir,
     ];
+    if (opts.stickyTaint) {
+      args.push("--sticky-taint");
+    }
+    if (opts.approvalTimeoutSeconds !== undefined) {
+      args.push("--approval-timeout", String(opts.approvalTimeoutSeconds));
+    }
 
     const transport = new StdioClientTransport({
       command: opts.pythonPath ?? "python3",
