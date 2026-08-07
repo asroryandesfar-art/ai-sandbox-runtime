@@ -30,14 +30,28 @@ v0.5) without pulling forward v1.0-scoped work.
   triggered during this implementation; the user adds `NPM_TOKEN` to repo
   secrets and controls when the first publish happens.
 
+**In scope, Python side (minimal, mechanical only):**
+- `poc/asr/__main__.py`: two lines, `from .cli import main` /
+  `sys.exit(main())`. Verified during design that `python3 -m asr mcp
+  ...` — the invocation this spec's Architecture section always assumed
+  — does not run today (`asr` has no `__main__.py`); nothing in this
+  project's own test/CI infrastructure invokes the `asr` console-script
+  either (`unit`/`integration`/`demo` CI jobs all call `pytest` or
+  `scripts/demo.py` directly, never the installed binary). Adding
+  `__main__.py` is the smallest fix that makes the spec's own stated
+  invocation true, requires no `pip install`/PATH setup in any
+  environment (CI or local), and touches no mediation, gateway, or CLI
+  logic — pure packaging plumbing.
+
 **Out of scope (explicitly deferred):**
 - The gRPC `SandboxSpec` control-plane API (RFC-002 §8) — v1.0 item.
 - A "thin generated client" in the codegen sense RFC-002 §9 describes —
   there's no IDL/proto to generate from yet; this is a hand-written
   idiomatic wrapper, same spirit, different mechanism, until §8 ships.
 - Publishing to npm as part of this session's work.
-- Any change to `asr/mcp_gateway.py` or any other Python module — this is
-  a pure client-side addition, zero coupling beyond the existing MCP wire
+- Any change to `asr/mcp_gateway.py`, `asr/cli.py`, or any other
+  Python module beyond the new `__main__.py` above — this is a pure
+  client-side addition, zero coupling beyond the existing MCP wire
   contract.
 
 ## Architecture
@@ -167,5 +181,6 @@ and only the TS-facing surface is idiomatic.
 
 ## Non-goals (see Scope)
 
-No changes to any Python module. No gRPC/control-plane work. No npm
-publish performed during implementation.
+No changes to any Python module beyond the new `poc/asr/__main__.py`
+(mechanical, see Scope). No gRPC/control-plane work. No npm publish
+performed during implementation.
