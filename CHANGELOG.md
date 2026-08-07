@@ -16,8 +16,11 @@ adding standards-based, externally-verifiable provenance/attestation
 exports alongside the existing bespoke graph, and defining the
 policy-decision-point interface the roadmap's OPA/Cedar adapters need to
 actually be adapters rather than bespoke integrations. Also starts the
-v0.5 "Tool and MCP" roadmap milestone with its first sub-project: an MCP
-gateway (see docs/superpowers/specs/2026-08-06-mcp-gateway-design.md).
+v0.5 "Tool and MCP" roadmap milestone: an MCP gateway
+(see docs/superpowers/specs/2026-08-06-mcp-gateway-design.md) and, on
+top of it, a tool sandbox for schema validation and secret-pattern
+content scanning (see
+docs/superpowers/specs/2026-08-06-tool-sandbox-design.md).
 
 ### Added
 - `Observer` protocol + `ObserveTarget` (`asr/observer.py`); `StraceObserver`
@@ -74,13 +77,18 @@ gateway (see docs/superpowers/specs/2026-08-06-mcp-gateway-design.md).
   changes to any mediation-core module. `mcp` is an optional dependency,
   lazily imported. Unlike the eBPF observer and Sigstore signing, this
   was verified end-to-end in the environment it was written in.
+- `asr/tool_sandbox.py`: `check()` runs schema validation and
+  secret-pattern content scanning in front of `mcp_gateway.py`'s
+  mediation call. Rejections get a distinct `"reject"` decision, logged
+  to the same audit trail but excluded from `summary.allowed`/
+  `summary.denied` (which stay a pure reflection of policy decisions).
+  No changes to `mediator.py`/`permission.py`.
 
 ### Test coverage
-- 160 unit/integration tests (was 148): ... plus
-  asr/mcp_gateway.py's real, non-mocked MCP protocol tests (tool
-  registration, per-tool allow/deny, derived_from propagation, report
-  refresh after every call, and a full scenario-parity test proving an
-  MCP session and run_offline() agree on the compromised scenario).
+- 187 unit/integration tests (was 160): ... plus
+  asr/tool_sandbox.py's schema-validation/secret-scanning unit tests
+  and the MCP gateway's reject-path integration tests (audit logged,
+  summary counts unaffected, legitimate calls unchanged).
 - 9 integration tests (was 8): added `test_e2e_live_ebpf.py`, mirroring the
   strace live E2E test's assertions under `observer_mode="ebpf"` to prove
   behavioral parity.

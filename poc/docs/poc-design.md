@@ -39,6 +39,7 @@ If either layer fails, the other still holds.
 | `asr/sandbox.py` | `Sandbox`/`DockerBackend`: the `Lite`-tier `IsolationBackend` implementation (build + locked-down run); `observer_mode` selects whether the container command is strace-wrapped |
 | `asr/reporter.py` / `asr/runtime.py` / `asr/cli.py` | report assembly, orchestration, CLI |
 | `asr/mcp_gateway.py` | `build_server()`: exposes the Mediator as a real MCP server (stdio, `asr mcp`) |
+| `asr/tool_sandbox.py` | `check()`: schema validation + secret-pattern content scanning in front of the MCP gateway's four tools |
 | `agent/harness.py` | deterministic agent that runs the scenario (no LLM) |
 
 ## How the 10 criteria are met
@@ -228,6 +229,47 @@ schema validation/output scanning, richer provenance tagging, human
 approval, WASM plugin host, TypeScript SDK, HTTP/SSE transport -- all
 separate v0.5 sub-projects).
 
+## Tool sandbox
+
+`asr/tool_sandbox.py`'s `check(action, resource, params) -> (bool, reason)`
+runs in `mcp_gateway.py`'s `_call()` before a `ToolRequest` is ever
+constructed. It mirrors `Policy.allows()`'s `(bool, reason)` shape by
+convention. Its main job is content scanning; argument-shape validation
+is a smaller secondary benefit:
+
+- `fs_write`'s `content` is scanned against a small, high-precision
+  regex list (AWS access keys, PEM private key headers, GitHub/Slack
+  tokens) -- not entropy-based, to keep false positives near zero and
+  every case deterministically testable. This is the layer that catches
+  an agent tricked (via prompt injection) into writing a credential into
+  an accessible file, even when static policy would allow the write.
+- Argument shape: `fs_write` content size is capped; `net_connect`
+  must be `host:port`; `shell_exec` must be non-empty. These turn a few
+  would-be downstream errors into clean, audited rejections.
+
+`check()` deliberately does **not** gate `fs_read`/`fs_write` on resource
+shape. An out-of-`/workdir` path like `/etc/shadow` is left to the
+mediator/policy, which already denies it as a clean `explicit-deny` --
+the PoC's core security demonstration. (An earlier draft added a
+`/workdir` prefix rule here; it was removed after it was found to
+intercept that policy decision and mislabel it, while not actually
+closing any real gap -- see the spec's "Revision" section.)
+
+A rejection never reaches the Mediator: it's logged directly to the
+gateway's `AuditLog` (same instance, called directly rather than
+through `mediator.handle()`) with `"decision": "reject"` -- deliberately
+distinct from the Mediator's own `"allow"`/`"deny"`, so `audit.jsonl`
+has the full record of every attempt while `security.json`'s
+`summary.allowed`/`summary.denied` stay a pure reflection of policy
+decisions. `mediator.py`/`permission.py` are untouched.
+
+See docs/superpowers/specs/2026-08-06-tool-sandbox-design.md for the
+full design, including what's deliberately out of scope (a generic
+proxy in front of third-party MCP servers, scanning `fs_read`'s actual
+content since it isn't returned today, the deferred traversal-containment
+edge, and `MODIFY`/`ESCALATE` decision kinds for human-in-the-loop
+review of flagged content).
+
 ## Scenario gradient (deterministic verdicts)
 
 The same default-deny policy produces three different verdicts from behavior
@@ -283,8 +325,8 @@ Covered by `tests/test_scenarios.py`.
 
 ## Test layout
 
-- `tests/test_{audit,policy,permission,pdp,provenance,provenance_export,risk,mediator,observer,observer_ebpf,sandbox_config,isolation,attest_sigstore,cli_attest,mcp_gateway}.py`
-  — pure unit/integration tests (no Docker, no BPF privilege; `mcp_gateway` needs the `mcp` optional dependency, which is treated as always-available, not skip-gated).
+- `tests/test_{audit,policy,permission,pdp,provenance,provenance_export,risk,mediator,observer,observer_ebpf,sandbox_config,isolation,attest_sigstore,cli_attest,mcp_gateway,tool_sandbox}.py`
+  — pure unit/integration tests (no Docker, no BPF privilege; `mcp_gateway`/`tool_sandbox` need the `mcp` optional dependency, treated as always-available, not skip-gated).
 - `tests/test_e2e.py` — offline end-to-end (no Docker), always green.
 - `tests/test_sandbox.py`, `tests/test_e2e_live.py` — integration tests,
   skipped without Docker.
