@@ -90,14 +90,25 @@ docs/superpowers/specs/2026-08-06-tool-sandbox-design.md).
   `derived_from`; the mediator's existing `_input_taint()` does the rest.
   No changes to `mediator.py`/`permission.py`; default off preserves
   MCP-vs-`run_offline` parity.
+- `asr mcp --approval-timeout` / `asr approve` (default timeout 300s):
+  single-approver, blocking human review for one trigger --
+  `tool_sandbox`'s secret-pattern content-scan hit on `fs_write`.
+  `tool_sandbox.requires_escalation()` classifies which check() failures
+  escalate (secret hits only; size/shape violations stay hard rejects).
+  Approval proceeds to the Mediator's own policy decision, it does not
+  bypass it; explicit denial or timeout writes a `"reject"` audit entry
+  and fails closed. No changes to `mediator.py`/`permission.py`/
+  `policy.py`/`audit.py`/`tool_sandbox.check()`.
 
 ### Test coverage
-- 192 unit/integration tests (was 160): ... plus
+- 208 unit/integration tests (was 192): ... plus
   asr/tool_sandbox.py's schema-validation/secret-scanning unit tests
   and the MCP gateway's reject-path integration tests (audit logged,
   summary counts unaffected, legitimate calls unchanged), plus the MCP
   gateway's session sticky-taint tests (on/off, explicit-derived_from
-  wins, clean-session-stays-clean, CLI flag threading).
+  wins, clean-session-stays-clean, CLI flag threading), plus the human
+  approval escalation flow (approve/deny/timeout, pending-file redaction
+  of flagged content, audit/summary exclusion, `asr approve --list`).
 - 9 integration tests (was 8): added `test_e2e_live_ebpf.py`, mirroring the
   strace live E2E test's assertions under `observer_mode="ebpf"` to prove
   behavioral parity.

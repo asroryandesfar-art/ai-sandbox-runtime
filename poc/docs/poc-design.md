@@ -294,6 +294,46 @@ an explicit client-provided `derived_from` always wins. No changes to
 `derived_from` to pass. See
 docs/superpowers/specs/2026-08-07-mcp-sticky-taint-design.md.
 
+## Human approval (MCP, single approver)
+
+`tool_sandbox.requires_escalation(action, params)` picks out exactly one
+`tool_sandbox.check()` failure for human review instead of an outright
+reject: a secret-pattern content-scan hit on `fs_write`. Content-size,
+`net_connect` shape, and `shell_exec` non-empty violations stay hard
+rejects -- they aren't reviewable one-at-a-time in any meaningful sense.
+`tool_sandbox.check()` itself is unchanged.
+
+The MCP tool call **blocks** while the escalation is pending. The gateway
+writes `out_dir/pending/<seq>.json` (action, resource, reason -- never the
+flagged content itself) and polls every 0.5s, up to
+`build_server(approval_timeout_seconds=...)` (default 300s / `asr mcp
+--approval-timeout`), for a matching `out_dir/pending/<seq>.decision.json`.
+That file is written by a separate process, `asr approve --out <dir> <id>
+--decision allow|deny [--reason ...] [--approver ...]` (or `asr approve
+--out <dir> --list` to see what's pending). `<seq>` is the `seq` from the
+`audit.append({"decision": "escalate", ...})` call that recorded the ask
+-- no separate id scheme.
+
+**Approval opens the sandbox gate; it does not bypass policy.** On
+approval the call proceeds to `mediator.handle()` exactly as if
+`tool_sandbox.check()` had passed, so the Mediator's own allow/deny still
+applies. On explicit human denial, or if the timeout elapses with no
+decision file (fail closed, matching this project's stated philosophy:
+"we fail closed... an unreachable approval service... results in denial"),
+the gateway writes the decision file itself (so `asr approve --list` never
+shows a stale pending item) and records a second, separate `"reject"`
+audit entry -- `AuditLog` is append-only, so an escalation's ask and its
+resolution are always two entries, never one edited in place. Both
+`"escalate"` and the resulting `"reject"` are excluded from
+`summary.allowed`/`summary.denied`, same as the existing `tool_sandbox`
+reject path.
+
+No changes to `mediator.py`/`permission.py`/`policy.py`/`audit.py`/
+`tool_sandbox.check()`. Single-approver only -- no identity/role system
+exists in this project; see
+docs/superpowers/specs/2026-08-08-mcp-human-approval-design.md for what's
+deliberately out of scope.
+
 ## Scenario gradient (deterministic verdicts)
 
 The same default-deny policy produces three different verdicts from behavior
