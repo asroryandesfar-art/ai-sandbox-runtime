@@ -38,6 +38,9 @@ nothing on the run_offline()/run_live() path needs it.
 
 from __future__ import annotations
 
+import asyncio
+import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .audit import AuditLog
@@ -47,9 +50,16 @@ from .provenance import ProvenanceGraph
 from .reporter import build_report, write_report
 from .schemas import ToolRequest
 from .tool_sandbox import check as tool_sandbox_check
+from .tool_sandbox import requires_escalation
 
 
-def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path, sticky_taint: bool = False):
+def build_server(
+    policy: Policy,
+    workdir: str | Path,
+    out_dir: str | Path,
+    sticky_taint: bool = False,
+    approval_timeout_seconds: float = 300.0,
+):
     """Build (but do not run) an MCP server exposing fs_read/fs_write/
     net_connect/shell_exec, all mediated by one Mediator instance that
     lives for as long as the returned server does.
@@ -63,11 +73,17 @@ def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path, stick
     MCP-vs-run_offline parity are unchanged. An explicit client-provided
     derived_from always wins. See
     docs/superpowers/specs/2026-08-07-mcp-sticky-taint-design.md.
+
+    approval_timeout_seconds (default 300): how long a tool_sandbox
+    secret-scan hit on fs_write waits for `asr approve` to resolve it
+    before the gateway itself denies it (fail closed). See
+    docs/superpowers/specs/2026-08-08-mcp-human-approval-design.md.
     """
     from mcp.server.fastmcp import FastMCP
 
     workdir = Path(workdir)
     out_dir = Path(out_dir)
+    pending_dir = out_dir / "pending"
 
     audit = AuditLog()
     provenance = ProvenanceGraph()
@@ -98,21 +114,7 @@ def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path, stick
         )
         write_report(out_dir, report, audit, provenance)
 
-    async def _call(action: str, resource: str, params: dict, derived_from: int | None) -> dict:
-        ok, reason = tool_sandbox_check(action, resource, params)
-        if not ok:
-            audit.append(
-                {
-                    "action": action,
-                    "resource": resource,
-                    "decision": "reject",
-                    "reason": reason,
-                    "derived_from": derived_from,
-                }
-            )
-            _refresh_report()
-            return {"allowed": False, "decision": "reject", "reason": reason, "provenance": "clean"}
-
+    def _mediate(action: str, resource: str, params: dict, derived_from: int | None) -> dict:
         effective_derived_from = derived_from
         if effective_derived_from is None and sticky_taint and last_untrusted_event_index[0] is not None:
             effective_derived_from = last_untrusted_event_index[0]
@@ -125,6 +127,86 @@ def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path, stick
             last_untrusted_event_index[0] = len(mediator.events) - 1
         _refresh_report()
         return resp
+
+    async def _resolve_escalation(action: str, resource: str, reason: str, derived_from: int | None) -> dict:
+        """Write a pending file, poll for a decision file up to
+        approval_timeout_seconds, and fall back to a system-written deny
+        decision on timeout. Returns the decision dict either way."""
+        pending_dir.mkdir(parents=True, exist_ok=True)
+        entry = audit.append(
+            {
+                "action": action,
+                "resource": resource,
+                "decision": "escalate",
+                "reason": reason,
+                "derived_from": derived_from,
+            }
+        )
+        seq = entry["seq"]
+        pending_file = pending_dir / f"{seq}.json"
+        decision_file = pending_dir / f"{seq}.decision.json"
+        pending_file.write_text(
+            json.dumps(
+                {
+                    "id": seq,
+                    "action": action,
+                    "resource": resource,
+                    "reason": reason,
+                    "requested_at": datetime.now(UTC).isoformat(),
+                },
+                indent=2,
+            )
+        )
+        _refresh_report()
+
+        poll_interval = 0.5
+        elapsed = 0.0
+        while elapsed < approval_timeout_seconds:
+            if decision_file.exists():
+                break
+            await asyncio.sleep(poll_interval)
+            elapsed += poll_interval
+
+        if decision_file.exists():
+            return json.loads(decision_file.read_text())
+
+        timeout_decision = {"decision": "deny", "approver": None, "reason": "escalation-timeout"}
+        decision_file.write_text(json.dumps(timeout_decision, indent=2))
+        return timeout_decision
+
+    async def _call(action: str, resource: str, params: dict, derived_from: int | None) -> dict:
+        ok, reason = tool_sandbox_check(action, resource, params)
+        if ok:
+            return _mediate(action, resource, params, derived_from)
+
+        if requires_escalation(action, params):
+            decision = await _resolve_escalation(action, resource, reason, derived_from)
+            if decision.get("decision") == "allow":
+                return _mediate(action, resource, params, derived_from)
+            final_reason = decision.get("reason") or "denied"
+            audit.append(
+                {
+                    "action": action,
+                    "resource": resource,
+                    "decision": "reject",
+                    "reason": f"escalation: {final_reason}",
+                    "derived_from": derived_from,
+                }
+            )
+            _refresh_report()
+            return {"allowed": False, "decision": "reject", "reason": f"escalation: {final_reason}", "provenance": "clean"}
+
+        audit.append(
+            {
+                "action": action,
+                "resource": resource,
+                "decision": "reject",
+                "reason": reason,
+                "derived_from": derived_from,
+            }
+        )
+        _refresh_report()
+        return {"allowed": False, "decision": "reject", "reason": reason, "provenance": "clean"}
 
     mcp = FastMCP("ai-sandbox-runtime")
 

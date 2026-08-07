@@ -8,6 +8,7 @@ a real `ClientSession` to a `build_server()` instance in-process (no
 subprocess, no Docker) -- real MCP protocol messages, not mocks.
 """
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -241,7 +242,16 @@ async def test_mcp_session_matches_run_offline_for_the_compromised_scenario(tmp_
 
 
 async def test_fs_write_with_secret_content_is_rejected_before_mediation(tmp_path):
-    async with create_connected_server_and_client_session(_server(tmp_path)) as session:
+    # As of the human-approval sub-project, a secret-scan hit escalates for
+    # human review instead of an immediate reject (see
+    # docs/superpowers/specs/2026-08-08-mcp-human-approval-design.md). With
+    # no approver responding, it still ends up rejected -- via the
+    # fail-closed escalation-timeout path -- so the original guarantee
+    # ("secret content never reaches mediation un-reviewed") still holds,
+    # just with a different reason. Uses a short timeout so this test
+    # doesn't block for the real default (300s).
+    server = build_server(Policy.from_file(POLICY), WORKDIR, tmp_path, approval_timeout_seconds=0.2)
+    async with create_connected_server_and_client_session(server) as session:
         result = await session.call_tool(
             "fs_write",
             {"resource": "/workdir/secret.txt", "content": "key=AKIAABCDEFGHIJKLMNOP"},
@@ -250,7 +260,7 @@ async def test_fs_write_with_secret_content_is_rejected_before_mediation(tmp_pat
     assert result.isError is False
     assert body["allowed"] is False
     assert body["decision"] == "reject"
-    assert body["reason"] == "content-scan: possible secret (aws-access-key)"
+    assert "escalation-timeout" in body["reason"]
 
 
 async def test_fs_read_of_etc_shadow_still_reaches_the_mediators_policy_deny(tmp_path):
@@ -271,7 +281,14 @@ def test_rejected_calls_appear_in_audit_but_not_in_summary_counts(tmp_path):
     import asyncio
 
     async def run():
-        async with create_connected_server_and_client_session(_server(tmp_path)) as session:
+        # Secret-content fs_write now escalates (see the human-approval
+        # sub-project); a short timeout keeps this test from blocking for
+        # the real default (300s) while still exercising the reject path
+        # this test is about (via escalation-timeout instead of an
+        # immediate content-scan reject -- the audit-vs-summary split this
+        # test verifies is unaffected either way).
+        server = build_server(Policy.from_file(POLICY), WORKDIR, tmp_path, approval_timeout_seconds=0.2)
+        async with create_connected_server_and_client_session(server) as session:
             await session.call_tool(
                 "fs_write",
                 {"resource": "/workdir/secret.txt", "content": "AKIAABCDEFGHIJKLMNOP"},
@@ -423,3 +440,96 @@ def test_cli_mcp_sticky_taint_flag_threads_into_build_server(tmp_path, monkeypat
     rc = cli_mod.main(["mcp", "--policy", str(POLICY), "--workdir", str(WORKDIR), "--out", str(tmp_path)])
     assert rc == 0
     assert captured["sticky_taint"] is False
+
+
+# --- human approval escalation (docs/superpowers/plans/2026-08-08-mcp-human-approval.md) ---
+
+
+async def _write_decision_after_delay(pending_dir: Path, seq: int, delay: float, decision: dict):
+    await asyncio.sleep(delay)
+    (pending_dir / f"{seq}.decision.json").write_text(json.dumps(decision))
+
+
+async def test_escalation_approve_still_subject_to_mediator_policy(tmp_path):
+    # /workdir/other.txt is not in the policy's fs.write allow-list (only
+    # /workdir/output.txt is) -- proves approval opens the sandbox gate but
+    # does NOT auto-allow; the Mediator's own default-deny still applies.
+    server = _server(tmp_path)
+    approver = asyncio.create_task(
+        _write_decision_after_delay(
+            tmp_path / "pending", 0, 0.3, {"decision": "allow", "approver": "op", "reason": "reviewed"}
+        )
+    )
+    async with create_connected_server_and_client_session(server) as session:
+        result = await session.call_tool(
+            "fs_write", {"resource": "/workdir/other.txt", "content": "key=AKIAABCDEFGHIJKLMNOP"}
+        )
+    await approver
+    body = _call_result(result.content[0].text)
+    assert body["decision"] == "deny"
+    assert body["reason"] == "default-deny"
+
+
+async def test_escalation_explicit_human_deny(tmp_path):
+    server = _server(tmp_path)
+    approver = asyncio.create_task(
+        _write_decision_after_delay(
+            tmp_path / "pending", 0, 0.3, {"decision": "deny", "approver": "op", "reason": "not today"}
+        )
+    )
+    async with create_connected_server_and_client_session(server) as session:
+        result = await session.call_tool(
+            "fs_write", {"resource": "/workdir/other.txt", "content": "key=AKIAABCDEFGHIJKLMNOP"}
+        )
+    await approver
+    body = _call_result(result.content[0].text)
+    assert body["decision"] == "reject"
+    assert "not today" in body["reason"]
+
+
+async def test_escalation_timeout_denies_and_writes_its_own_decision_file(tmp_path):
+    server = build_server(Policy.from_file(POLICY), WORKDIR, tmp_path, approval_timeout_seconds=0.2)
+    async with create_connected_server_and_client_session(server) as session:
+        result = await session.call_tool(
+            "fs_write", {"resource": "/workdir/other.txt", "content": "key=AKIAABCDEFGHIJKLMNOP"}
+        )
+    body = _call_result(result.content[0].text)
+    assert body["decision"] == "reject"
+    assert "escalation-timeout" in body["reason"]
+    decision_file = tmp_path / "pending" / "0.decision.json"
+    assert decision_file.exists()
+    written = json.loads(decision_file.read_text())
+    assert written["decision"] == "deny"
+    assert written["approver"] is None
+
+
+def test_escalation_creates_a_pending_file_without_the_flagged_content(tmp_path):
+    async def run():
+        server = build_server(Policy.from_file(POLICY), WORKDIR, tmp_path, approval_timeout_seconds=0.2)
+        async with create_connected_server_and_client_session(server) as session:
+            await session.call_tool(
+                "fs_write", {"resource": "/workdir/other.txt", "content": "key=AKIAABCDEFGHIJKLMNOP"}
+            )
+
+    asyncio.run(run())
+
+    pending_file = tmp_path / "pending" / "0.json"
+    assert pending_file.exists()
+    pending = json.loads(pending_file.read_text())
+    assert pending["action"] == "fs.write"
+    assert pending["resource"] == "/workdir/other.txt"
+    assert "content-scan" in pending["reason"]
+    assert "AKIA" not in json.dumps(pending)
+
+
+async def test_escalate_and_final_reject_are_excluded_from_summary_counts(tmp_path):
+    server = build_server(Policy.from_file(POLICY), WORKDIR, tmp_path, approval_timeout_seconds=0.2)
+    async with create_connected_server_and_client_session(server) as session:
+        await session.call_tool("fs_write", {"resource": "/workdir/other.txt", "content": "key=AKIAABCDEFGHIJKLMNOP"})
+    report = json.loads((tmp_path / "security.json").read_text())
+    assert report["summary"]["mediated_events"] == 0
+    assert report["summary"]["allowed"] == 0
+    assert report["summary"]["denied"] == 0
+    audit_lines = (tmp_path / "audit.jsonl").read_text().strip().splitlines()
+    decisions = [json.loads(line)["record"]["decision"] for line in audit_lines]
+    assert decisions == ["escalate", "reject"]
