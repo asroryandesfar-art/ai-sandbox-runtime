@@ -12,6 +12,11 @@ Session lifecycle: one Mediator/AuditLog/ProvenanceGraph per **server
 process**, not per MCP client connection -- see build_server(). The
 report files under out_dir are rewritten after every tool call, so
 they're always current without needing to stop the server first.
+A request tool_sandbox.check() rejects never reaches the Mediator at
+all -- it's logged directly to the same AuditLog with decision
+"reject" (distinct from the Mediator's own "allow"/"deny") and excluded
+from summary.allowed/summary.denied, which stay a pure reflection of
+policy decisions. See asr/tool_sandbox.py.
 
 Resource arguments use the same /workdir/... addressing convention
 mediator._resolve() already expects (mapped to `workdir` on the host) --
@@ -38,6 +43,7 @@ from .policy import Policy
 from .provenance import ProvenanceGraph
 from .reporter import build_report, write_report
 from .schemas import ToolRequest
+from .tool_sandbox import check as tool_sandbox_check
 
 
 def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path):
@@ -71,6 +77,20 @@ def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path):
         write_report(out_dir, report, audit, provenance)
 
     async def _call(action: str, resource: str, params: dict, derived_from: int | None) -> dict:
+        ok, reason = tool_sandbox_check(action, resource, params)
+        if not ok:
+            audit.append(
+                {
+                    "action": action,
+                    "resource": resource,
+                    "decision": "reject",
+                    "reason": reason,
+                    "derived_from": derived_from,
+                }
+            )
+            _refresh_report()
+            return {"allowed": False, "decision": "reject", "reason": reason, "provenance": "clean"}
+
         req = ToolRequest(action=action, resource=resource, params=params, derived_from=derived_from)
         resp = mediator.handle(req)
         _refresh_report()

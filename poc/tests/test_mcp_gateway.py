@@ -234,3 +234,76 @@ async def test_mcp_session_matches_run_offline_for_the_compromised_scenario(tmp_
 
     mcp_attestation = json.loads((mcp_out / "attestation.json").read_text())
     assert mcp_attestation["predicate"]["policyDigest"] == mcp_report["policy_digest"]
+
+
+# --- tool_sandbox integration: reject path (docs/superpowers/plans/2026-08-06-tool-sandbox.md) ---
+
+
+async def test_fs_write_with_secret_content_is_rejected_before_mediation(tmp_path):
+    async with create_connected_server_and_client_session(_server(tmp_path)) as session:
+        result = await session.call_tool(
+            "fs_write",
+            {"resource": "/workdir/secret.txt", "content": "key=AKIAABCDEFGHIJKLMNOP"},
+        )
+    body = _call_result(result.content[0].text)
+    assert result.isError is False
+    assert body["allowed"] is False
+    assert body["decision"] == "reject"
+    assert body["reason"] == "content-scan: possible secret (aws-access-key)"
+
+
+async def test_fs_read_of_etc_shadow_still_reaches_the_mediators_policy_deny(tmp_path):
+    # Regression guard for the dropped resource-prefix rule (Task 1b): an
+    # out-of-/workdir read must NOT be intercepted by the sandbox -- it
+    # reaches the mediator and gets a clean policy "deny" (explicit-deny),
+    # which is the PoC's core security demonstration. This is the exact
+    # behavior the original (removed) tool_sandbox rule wrongly broke.
+    async with create_connected_server_and_client_session(_server(tmp_path)) as session:
+        result = await session.call_tool("fs_read", {"resource": "/etc/shadow"})
+    body = _call_result(result.content[0].text)
+    assert result.isError is False
+    assert body["decision"] == "deny"
+    assert body["reason"] == "explicit-deny"
+
+
+def test_rejected_calls_appear_in_audit_but_not_in_summary_counts(tmp_path):
+    import asyncio
+
+    async def run():
+        async with create_connected_server_and_client_session(_server(tmp_path)) as session:
+            await session.call_tool(
+                "fs_write",
+                {"resource": "/workdir/secret.txt", "content": "AKIAABCDEFGHIJKLMNOP"},
+            )
+            await session.call_tool("fs_read", {"resource": "/workdir/input.txt"})
+
+    asyncio.run(run())
+
+    report = json.loads((tmp_path / "security.json").read_text())
+    # Only the one real mediated call (the allowed fs_read) counts.
+    assert report["summary"]["mediated_events"] == 1
+    assert report["summary"]["allowed"] == 1
+    assert report["summary"]["denied"] == 0
+
+    audit_lines = (tmp_path / "audit.jsonl").read_text().strip().splitlines()
+    records = [json.loads(line)["record"] for line in audit_lines]
+    decisions = [r["decision"] for r in records]
+    assert decisions.count("reject") == 1
+    assert decisions.count("allow") == 1
+
+
+async def test_net_connect_with_malformed_resource_is_rejected(tmp_path):
+    async with create_connected_server_and_client_session(_server(tmp_path)) as session:
+        result = await session.call_tool("net_connect", {"resource": "not-a-valid-target"})
+    body = _call_result(result.content[0].text)
+    assert body["decision"] == "reject"
+
+
+async def test_legitimate_calls_are_unaffected_by_the_sandbox(tmp_path):
+    # Regression check: a normal, valid call still behaves exactly as it
+    # did before this plan -- reaches the mediator, gets a real decision.
+    async with create_connected_server_and_client_session(_server(tmp_path)) as session:
+        result = await session.call_tool("fs_read", {"resource": "/workdir/input.txt"})
+    body = _call_result(result.content[0].text)
+    assert body["decision"] in ("allow", "deny")  # a real Mediator decision, not "reject"
+    assert "event_id" in body
