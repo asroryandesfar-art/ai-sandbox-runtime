@@ -1,0 +1,31 @@
+name: Publish TypeScript SDK
+
+on:
+  push:
+    tags:
+      - "sdk-ts-v*"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - name: Install
+        working-directory: poc/sdk-ts
+        run: npm ci
+      - name: Build
+        working-directory: poc/sdk-ts
+        run: npm run build
+      - name: Publish
+        working-directory: poc/sdk-ts
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
