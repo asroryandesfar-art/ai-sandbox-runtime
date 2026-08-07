@@ -99,16 +99,24 @@ docs/superpowers/specs/2026-08-06-tool-sandbox-design.md).
   bypass it; explicit denial or timeout writes a `"reject"` audit entry
   and fails closed. No changes to `mediator.py`/`permission.py`/
   `policy.py`/`audit.py`/`tool_sandbox.check()`.
+- `poc/sdk-ts/`: TypeScript SDK for the `asr mcp` gateway
+  (`@asroryandesfar-art/ai-sandbox-runtime-sdk`, not yet published). One
+  class, `AsrClient`, wraps the official `@modelcontextprotocol/sdk` to
+  spawn `python3 -m asr mcp` and expose typed `fsRead`/`fsWrite`/
+  `netConnect`/`shellExec` methods. Real-subprocess integration tests only
+  (no mocks), mirroring the Python gateway's scenario coverage. Not the
+  gRPC `SandboxSpec` API from RFC-002 (deferred to v1.0) -- a client for
+  the MCP wire boundary that already exists. Required one mechanical
+  Python addition, `asr/__main__.py`, so `python3 -m asr` runs; no changes
+  to `mediator.py`/`mcp_gateway.py`/`tool_sandbox.py`/`policy.py`/
+  `audit.py`/`cli.py`.
 
 ### Test coverage
-- 208 unit/integration tests (was 192): ... plus
-  asr/tool_sandbox.py's schema-validation/secret-scanning unit tests
-  and the MCP gateway's reject-path integration tests (audit logged,
-  summary counts unaffected, legitimate calls unchanged), plus the MCP
-  gateway's session sticky-taint tests (on/off, explicit-derived_from
-  wins, clean-session-stays-clean, CLI flag threading), plus the human
-  approval escalation flow (approve/deny/timeout, pending-file redaction
-  of flagged content, audit/summary exclusion, `asr approve --list`).
+- 209 unit/integration tests (was 208): ... plus
+  `poc/tests/test_main_module.py` (the new `python3 -m asr` entry point),
+  plus 11 real-subprocess TypeScript integration tests in
+  `poc/sdk-ts/src/index.test.ts` (separate from the Python count above --
+  run via `npm test`, not `pytest`).
 - 9 integration tests (was 8): added `test_e2e_live_ebpf.py`, mirroring the
   strace live E2E test's assertions under `observer_mode="ebpf"` to prove
   behavioral parity.

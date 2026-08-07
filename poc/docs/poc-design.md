@@ -334,6 +334,33 @@ exists in this project; see
 docs/superpowers/specs/2026-08-08-mcp-human-approval-design.md for what's
 deliberately out of scope.
 
+## TypeScript SDK
+
+`poc/sdk-ts/` is a small TypeScript client, `AsrClient`, for the `asr mcp`
+gateway -- not the gRPC `SandboxSpec` control-plane API RFC-002 describes
+for v1.0 (that API doesn't exist yet). `AsrClient.connect(opts)` spawns
+`python3 -m asr mcp --policy ... --workdir ... --out ...` as a child
+process via the official `@modelcontextprotocol/sdk`'s
+`StdioClientTransport` -- the same real MCP protocol every other client
+of this gateway uses -- then exposes `fsRead`/`fsWrite`/`netConnect`/
+`shellExec` methods that call the matching MCP tools and map the JSON
+response into a typed, camelCased `MediatedResult`.
+
+Every integration test spawns a real `asr mcp` subprocess (no mocked
+transport), covering the same scenario matrix as
+`poc/tests/test_mcp_gateway.py`: default-deny, explicit allow,
+`derivedFrom` taint propagation, `stickyTaint`, and the human-approval
+escalation flow (approve and timeout).
+
+The only Python-side change this required was `poc/asr/__main__.py` (two
+lines) so `python3 -m asr` runs -- no changes to `mediator.py`,
+`mcp_gateway.py`, `tool_sandbox.py`, `policy.py`, `audit.py`, or
+`cli.py`. The package is publish-ready (`poc/sdk-ts/package.json`,
+`.github/workflows/sdk-ts-publish.yml` triggered by a `sdk-ts-v*` tag)
+but has not been published to npm. See
+docs/superpowers/specs/2026-08-08-typescript-sdk-design.md for the full
+design and RFC-002 scope discussion.
+
 ## Scenario gradient (deterministic verdicts)
 
 The same default-deny policy produces three different verdicts from behavior
