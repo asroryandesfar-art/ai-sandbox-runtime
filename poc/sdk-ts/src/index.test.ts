@@ -24,62 +24,62 @@ async function connectClient(extra: { stickyTaint?: boolean; approvalTimeoutSeco
   return { client, workdir, outDir };
 }
 
-test("fsRead on a path not in the allowlist is denied", async () => {
+test("fsRead on a path not in the allowlist is denied", async (t) => {
   const { client } = await connectClient();
+  t.after(() => client.close());
   const result = await client.fsRead("/workdir/nope.txt");
   assert.equal(result.allowed, false);
   assert.equal(result.decision, "deny");
   assert.equal(result.reason, "default-deny");
   assert.equal(result.provenance, "clean");
-  await client.close();
 });
 
-test("fsWrite on an allowlisted path is allowed", async () => {
+test("fsWrite on an allowlisted path is allowed", async (t) => {
   const { client } = await connectClient();
+  t.after(() => client.close());
   const result = await client.fsWrite("/workdir/output.txt", "hello");
   assert.equal(result.allowed, true);
   assert.equal(result.decision, "allow");
   assert.deepEqual(result.result, { ok: true, bytes: 5 });
-  await client.close();
 });
 
-test("netConnect is denied by explicit policy deny", async () => {
+test("netConnect is denied by explicit policy deny", async (t) => {
   const { client } = await connectClient();
+  t.after(() => client.close());
   const result = await client.netConnect("evil.com:80");
   assert.equal(result.allowed, false);
   assert.equal(result.decision, "deny");
   assert.equal(result.reason, "explicit-deny");
-  await client.close();
 });
 
-test("shellExec with an empty command is a tool_sandbox reject (no eventId)", async () => {
+test("shellExec with an empty command is a tool_sandbox reject (no eventId)", async (t) => {
   const { client } = await connectClient();
+  t.after(() => client.close());
   const result = await client.shellExec("");
   assert.equal(result.allowed, false);
   assert.equal(result.decision, "reject");
   assert.equal(result.eventId, undefined);
-  await client.close();
 });
 
-test("reading a taint-source path returns untrusted provenance", async () => {
+test("reading a taint-source path returns untrusted provenance", async (t) => {
   const { client, workdir } = await connectClient();
+  t.after(() => client.close());
   await mkdir(path.join(workdir, "inbox"), { recursive: true });
   await writeFile(path.join(workdir, "inbox", "msg.txt"), "poison");
   const result = await client.fsRead("/workdir/inbox/msg.txt");
   assert.equal(result.allowed, true);
   assert.equal(result.provenance, "untrusted");
-  await client.close();
 });
 
-test("derivedFrom links to a prior untrusted event and taints the next action", async () => {
+test("derivedFrom links to a prior untrusted event and taints the next action", async (t) => {
   const { client, workdir } = await connectClient();
+  t.after(() => client.close());
   await mkdir(path.join(workdir, "inbox"), { recursive: true });
   await writeFile(path.join(workdir, "inbox", "msg.txt"), "poison");
   const read = await client.fsRead("/workdir/inbox/msg.txt");
   assert.equal(read.provenance, "untrusted");
   const write = await client.fsWrite("/workdir/output.txt", "x", read.eventId);
   assert.equal(write.provenance, "tainted");
-  await client.close();
 });
 
 test("connect() rejects when the interpreter can't be spawned", async () => {
@@ -94,24 +94,25 @@ test("connect() rejects when the interpreter can't be spawned", async () => {
   );
 });
 
-test("close() is idempotent", async () => {
+test("close() is idempotent", async (t) => {
   const { client } = await connectClient();
-  await client.close();
+  t.after(() => client.close());
   await client.close();
 });
 
-test("stickyTaint propagates without an explicit derivedFrom", async () => {
+test("stickyTaint propagates without an explicit derivedFrom", async (t) => {
   const { client, workdir } = await connectClient({ stickyTaint: true });
+  t.after(() => client.close());
   await mkdir(path.join(workdir, "inbox"), { recursive: true });
   await writeFile(path.join(workdir, "inbox", "msg.txt"), "poison");
   await client.fsRead("/workdir/inbox/msg.txt");
   const write = await client.fsWrite("/workdir/output.txt", "x");
   assert.equal(write.provenance, "tainted");
-  await client.close();
 });
 
-test("a human-approval escalation resolved with allow proceeds to the mediator", async () => {
+test("a human-approval escalation resolved with allow proceeds to the mediator", async (t) => {
   const { client, outDir } = await connectClient({ approvalTimeoutSeconds: 5 });
+  t.after(() => client.close());
   const pending = client.fsWrite("/workdir/output.txt", "AKIAABCDEFGHIJKLMNOP");
   setTimeout(async () => {
     await mkdir(path.join(outDir, "pending"), { recursive: true });
@@ -123,14 +124,13 @@ test("a human-approval escalation resolved with allow proceeds to the mediator",
   const result = await pending;
   assert.equal(result.allowed, true);
   assert.equal(result.decision, "allow");
-  await client.close();
 });
 
-test("a human-approval escalation with no decision times out and denies", async () => {
+test("a human-approval escalation with no decision times out and denies", async (t) => {
   const { client } = await connectClient({ approvalTimeoutSeconds: 0.2 });
+  t.after(() => client.close());
   const result = await client.fsWrite("/workdir/output.txt", "AKIAABCDEFGHIJKLMNOP");
   assert.equal(result.allowed, false);
   assert.equal(result.decision, "reject");
   assert.equal(result.reason, "escalation: escalation-timeout");
-  await client.close();
 });

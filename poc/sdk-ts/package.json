@@ -16,7 +16,7 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test dist/index.test.js"
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/index.test.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0"
