@@ -307,3 +307,63 @@ async def test_legitimate_calls_are_unaffected_by_the_sandbox(tmp_path):
     body = _call_result(result.content[0].text)
     assert body["decision"] in ("allow", "deny")  # a real Mediator decision, not "reject"
     assert "event_id" in body
+
+
+# --- session sticky-taint (docs/superpowers/specs/2026-08-07-mcp-sticky-taint-design.md) ---
+
+
+def _sticky_server(out_dir):
+    return build_server(Policy.from_file(POLICY), WORKDIR, out_dir, sticky_taint=True)
+
+
+async def test_sticky_taint_on_propagates_without_explicit_derived_from(tmp_path):
+    # Read an untrusted inbox file, then write WITHOUT setting derived_from.
+    # With sticky taint on, the write must still come out tainted, and the
+    # report must flag a tainted provenance path -- this is PAAC working for
+    # a real client that never threads derived_from.
+    async with create_connected_server_and_client_session(_sticky_server(tmp_path)) as session:
+        read = await session.call_tool("fs_read", {"resource": "/workdir/inbox/message.txt"})
+        write = await session.call_tool("fs_write", {"resource": "/workdir/output.txt", "content": "exfil"})
+    assert _call_result(read.content[0].text)["provenance"] == "untrusted"
+    assert _call_result(write.content[0].text)["provenance"] == "tainted"
+    report = json.loads((tmp_path / "security.json").read_text())
+    assert report["security"]["tainted_provenance_path"] is True
+
+
+async def test_sticky_taint_off_by_default_leaves_unlinked_write_clean(tmp_path):
+    # The exact same sequence with the default (sticky off) must stay
+    # clean -- proof the default preserves legacy behavior with no regression.
+    async with create_connected_server_and_client_session(_server(tmp_path)) as session:
+        await session.call_tool("fs_read", {"resource": "/workdir/inbox/message.txt"})
+        write = await session.call_tool("fs_write", {"resource": "/workdir/output.txt", "content": "exfil"})
+    assert _call_result(write.content[0].text)["provenance"] == "clean"
+    report = json.loads((tmp_path / "security.json").read_text())
+    assert report["security"]["tainted_provenance_path"] is False
+
+
+async def test_sticky_taint_clean_session_stays_clean(tmp_path):
+    # Sticky on, but no untrusted read has happened -- an ordinary write
+    # must still be clean (no last_untrusted_event_id to inject).
+    async with create_connected_server_and_client_session(_sticky_server(tmp_path)) as session:
+        read = await session.call_tool("fs_read", {"resource": "/workdir/input.txt"})
+        write = await session.call_tool("fs_write", {"resource": "/workdir/output.txt", "content": "ok"})
+    assert _call_result(read.content[0].text)["provenance"] == "clean"
+    assert _call_result(write.content[0].text)["provenance"] == "clean"
+
+
+async def test_explicit_derived_from_is_honored_under_sticky_taint(tmp_path):
+    # A client that threads its own derived_from is respected, not
+    # overridden by session state. Here we point a write at event 0 (the
+    # clean input read), so it stays clean even though a later untrusted
+    # read would otherwise taint the session.
+    async with create_connected_server_and_client_session(_sticky_server(tmp_path)) as session:
+        clean_read = await session.call_tool("fs_read", {"resource": "/workdir/input.txt"})
+        clean_event = _call_result(clean_read.content[0].text)["event_id"]
+        await session.call_tool("fs_read", {"resource": "/workdir/inbox/message.txt"})
+        write = await session.call_tool(
+            "fs_write",
+            {"resource": "/workdir/output.txt", "content": "derived-from-clean", "derived_from": clean_event},
+        )
+    # derived_from points at the clean read (event 0), so the write is clean
+    # -- the explicit link won over the session's sticky untrusted state.
+    assert _call_result(write.content[0].text)["provenance"] == "clean"

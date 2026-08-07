@@ -27,7 +27,10 @@ into this session's prior mediated events. Taint propagation stays
 declared, not automatic -- a real MCP client will not set this on its own
 without being told to; that's a deliberate scope decision (see
 docs/superpowers/specs/2026-08-06-mcp-gateway-design.md), not an
-oversight.
+oversight. When build_server(sticky_taint=True), the gateway additionally
+injects a synthetic derived_from -- the session's last untrusted event --
+for any call without an explicit one, so PAAC catches injection for clients
+that don't thread derived_from. Off by default; see build_server().
 
 The `mcp` package is imported lazily (only inside build_server()) so
 nothing on the run_offline()/run_live() path needs it.
@@ -46,10 +49,21 @@ from .schemas import ToolRequest
 from .tool_sandbox import check as tool_sandbox_check
 
 
-def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path):
+def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path, sticky_taint: bool = False):
     """Build (but do not run) an MCP server exposing fs_read/fs_write/
     net_connect/shell_exec, all mediated by one Mediator instance that
-    lives for as long as the returned server does."""
+    lives for as long as the returned server does.
+
+    sticky_taint (default False): when True, once this session reads
+    untrusted data, every subsequent action lacking an explicit
+    derived_from is linked back to the session's last untrusted event, so
+    the mediator's own taint propagation marks it tainted. This makes PAAC
+    catch indirect prompt injection for real MCP clients that never set
+    derived_from themselves. Off by default so behavior and
+    MCP-vs-run_offline parity are unchanged. An explicit client-provided
+    derived_from always wins. See
+    docs/superpowers/specs/2026-08-07-mcp-sticky-taint-design.md.
+    """
     from mcp.server.fastmcp import FastMCP
 
     workdir = Path(workdir)
@@ -58,6 +72,10 @@ def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path):
     audit = AuditLog()
     provenance = ProvenanceGraph()
     mediator = Mediator(policy, audit, provenance, workdir)
+
+    # Session-scoped sticky-taint state (see build_server docstring). Held
+    # in a one-element list so the nested async _call closure can rebind it.
+    last_untrusted_event_id: list[int | None] = [None]
 
     def _refresh_report() -> None:
         report = build_report(
@@ -91,8 +109,14 @@ def build_server(policy: Policy, workdir: str | Path, out_dir: str | Path):
             _refresh_report()
             return {"allowed": False, "decision": "reject", "reason": reason, "provenance": "clean"}
 
-        req = ToolRequest(action=action, resource=resource, params=params, derived_from=derived_from)
+        effective_derived_from = derived_from
+        if effective_derived_from is None and sticky_taint and last_untrusted_event_id[0] is not None:
+            effective_derived_from = last_untrusted_event_id[0]
+
+        req = ToolRequest(action=action, resource=resource, params=params, derived_from=effective_derived_from)
         resp = mediator.handle(req)
+        if resp.get("provenance") in ("untrusted", "tainted"):
+            last_untrusted_event_id[0] = resp["event_id"]
         _refresh_report()
         return resp
 
