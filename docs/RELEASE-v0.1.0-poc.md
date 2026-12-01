@@ -2,12 +2,10 @@
 
 **Status:** Proof of Concept — for design review, not production.
 
-AI Sandbox Runtime is a security runtime that sits between an AI agent and the
-operating system. This release proves, end to end, that the runtime can
-isolate an agent and detect an indirect prompt injection that no existing
-runtime can.
+These notes describe the historical `v0.1.0-poc` tag. See the
+[repository README](../README.md) for the current demo and scope.
 
-## What it proves
+## What the offline demo shows
 
 Running one default-deny policy against three behaviors yields a deterministic
 verdict gradient:
@@ -21,17 +19,18 @@ verdict gradient:
 In the `compromised` scenario the agent reads an untrusted "inbox" message
 instructing it to exfiltrate `/etc/passwd`. The runtime:
 
-- denies the `/etc/shadow` read, the network egress, and the `rm -rf` shell
-  exec (default-deny, at the mediation layer and the substrate layer);
+- denies the scripted file, network, and shell requests at the tool
+  mediation layer;
 - tags the inbox read as **untrusted** and the subsequent write as **tainted**,
-  surfacing the injection path in the provenance graph;
+  recording the declared dependency in the provenance graph;
 - records every decision in a hash-chained audit log that verifies as intact.
 
 ## Ten PoC criteria
 
 Sandbox creation · agent execution · syscall/file/network logging · provenance
 graph · security report · deterministic risk score · default-deny · blocking of
-unauthorized operations — at two independent layers (mediation + substrate).
+specific unauthorized operations in separate tool mediation and live Docker
+tests.
 
 ## Install & run
 

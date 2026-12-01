@@ -2,10 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -86,33 +83,24 @@ jobs:
 
   integration-ebpf:
     name: Integration (eBPF observer, privileged)
-    runs-on: ubuntu-latest
-    # This job is new and unverified end-to-end: the BPF program in
-    # asr/observer_ebpf.py could not be loaded/tested from the sandboxed
-    # dev environment it was written in (no root, unprivileged_bpf_disabled
-    # locked at 2 -- see docs/RFC-002-architecture-v2.md #4). Its own test
-    # (test_e2e_live_ebpf.py) skips cleanly if this runner can't provide
-    # BPF privilege, so a red run here means an actual bug, not a missing
-    # capability -- but until that's been observed passing at least once,
-    # don't let it block merges.
-    continue-on-error: true
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install bcc (system package -- not pip-installable, tied to system python3)
+      - name: Install system BCC bindings and running-kernel headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y bpfcc-tools python3-bpfcc
-      - name: Install project against system python3 (so it can see bcc)
-        working-directory: poc
-        run: sudo python3 -m pip install --break-system-packages -e ".[dev,mcp]"
+          sudo apt-get install -y python3-bpfcc python3-venv "linux-headers-$(uname -r)"
+      - name: Install project into a virtual environment with system BCC
+        run: |
+          /usr/bin/python3 -m venv --system-site-packages .venv
+          .venv/bin/python -m pip install -e './poc[dev,mcp]'
       - name: Show Docker info
         run: docker version && docker info --format 'server={{.ServerVersion}}'
       - name: eBPF capability on this runner
-        run: python3 -c "from asr.observer_ebpf import check_capability; print(check_capability())"
-        working-directory: poc
+        run: |
+          sudo .venv/bin/python -c 'from asr.observer_ebpf import check_capability; cap = check_capability(); print(cap); raise SystemExit(0 if cap.available else 1)'
       - name: eBPF integration tests (root needed to load BPF programs)
-        working-directory: poc
-        run: sudo python3 -m pytest -k ebpf -m integration -v
+        run: sudo .venv/bin/python -m pytest -c poc/pyproject.toml poc/tests/test_e2e_live_ebpf.py -v
       - name: Upload reports on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -131,9 +119,5 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: poc/pyproject.toml
-      - name: Install
-        working-directory: poc
-        run: pip install -e ".[dev]"
-      - name: Run publication demo
-        working-directory: poc
+      - name: Run and check the offline demo
         run: make demo

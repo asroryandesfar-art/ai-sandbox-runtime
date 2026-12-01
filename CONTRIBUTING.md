@@ -1,42 +1,36 @@
 # Contributing
 
-Thanks for your interest in AI Sandbox Runtime. The project is at the RFC/PoC
-stage; the most valuable contribution right now is **review of the design and
-the PoC**.
+Contributions to tool mediation, policy tests, and reproducible security
+evidence are welcome. Keep changes focused on the proof of concept and describe
+the behavior a test covers.
 
-## How to help today
+## Develop and test
 
-- Read [`README.md`](README.md) and the design references it points to.
-- Run the PoC and the demo:
-  ```sh
-  cd poc && make install && make test && make demo
-  ```
-- Open issues for disagreements, gaps, or threat-model concerns. Substantive
-  critique of the security model is especially welcome.
-- If you work on an AI framework, a container runtime, the Linux kernel, or
-  security tooling, your perspective is directly relevant.
+Use Python 3.11+ with `venv`, Make, and Node.js 24 to match the SDK CI job.
+Run these commands from the repository root.
 
-## Design first
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e './poc[dev,mcp]'
+.venv/bin/python -m pytest -c poc/pyproject.toml poc/tests
+make demo
 
-This project is RFC-driven. Non-trivial changes should reference or update the
-design. Prefer opening an issue to discuss before large PRs.
+npm --prefix poc/sdk-ts ci
+npm --prefix poc/sdk-ts run build
+ASR_SDK_TEST_PYTHON="$PWD/.venv/bin/python" npm --prefix poc/sdk-ts test
+```
 
-## Development workflow
+The full Python suite reports skips when live prerequisites are unavailable.
+Docker is required for live container tests. The eBPF test additionally needs
+Linux with cgroup v2, headers for the running kernel, system BCC Python
+bindings, and privileges to load eBPF programs. CI uses a virtual environment
+created by the system Python with `--system-site-packages` for that job.
 
-- Tests are written first (TDD). Pure-logic tests require no Docker; substrate
-  tests are marked `@pytest.mark.integration` and skip without Docker.
-- Keep the PoC in scope (see `poc/docs/poc-design.md`). No marketplace,
-  dashboard, multi-user, k8s, or plugin system in the PoC.
-- Keep the trusted computing base small and readable.
+## Submit a change
 
-## Pull requests
-
-- One logical change per PR.
-- Include or update tests. `make test` must pass (integration tests may skip).
-- Document honest limitations rather than overstating guarantees.
-- Sign large commits where possible.
-
-## Code of conduct
-
-Be respectful and constructive. Security discussions benefit from precise,
-good-faith disagreement. Assume good intent.
+- Describe the behavior under test and any environment-dependent skips in
+  your pull request.
+- Update the docs if a command, security decision, or output changes.
+- Keep fixtures synthetic and leave credentials and sensitive trace data out
+  of issues, commits, and pull requests.
+- Use the private channel in [SECURITY.md](SECURITY.md) for vulnerabilities.
