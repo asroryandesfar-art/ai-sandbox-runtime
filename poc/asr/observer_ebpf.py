@@ -1,4 +1,4 @@
-"""eBPF-based substrate observer -- the production replacement for strace.
+"""Host-side eBPF substrate observer.
 
 Rationale and design are recorded in docs/RFC-002-architecture-v2.md #4-5.
 Short version: strace (ptrace) is observation tooling, not an enforcement
@@ -232,6 +232,13 @@ static inline int is_traced(void)
     return *want == bpf_get_current_cgroup_id();
 }
 
+// BCC rewrites map calls and requires them outside preprocessor macros.
+static __always_inline void save_pending(struct pending_t *p)
+{
+    u64 id = bpf_get_current_pid_tgid();
+    pending.update(&id, p);
+}
+
 // --- enter handlers: syscalls whose one interesting arg is a user path ---
 //
 // Each macro invocation expands to a distinct TRACEPOINT_PROBE function, so
@@ -249,8 +256,7 @@ TRACEPOINT_PROBE(syscalls, sys_enter_##NAME) \
     bpf_get_current_comm(&p.comm, sizeof(p.comm)); \
     __builtin_memcpy(p.syscall_name, #NAME, sizeof(#NAME)); \
     bpf_probe_read_user_str(&p.target, sizeof(p.target), (void *)args->FIELD); \
-    u64 id = bpf_get_current_pid_tgid(); \
-    pending.update(&id, &p); \
+    save_pending(&p); \
     return 0; \
 }
 
@@ -274,8 +280,7 @@ TRACEPOINT_PROBE(syscalls, sys_enter_##NAME) \
     p.category = CAT; \
     bpf_get_current_comm(&p.comm, sizeof(p.comm)); \
     __builtin_memcpy(p.syscall_name, #NAME, sizeof(#NAME)); \
-    u64 id = bpf_get_current_pid_tgid(); \
-    pending.update(&id, &p); \
+    save_pending(&p); \
     return 0; \
 }
 
@@ -318,35 +323,39 @@ TRACEPOINT_PROBE(syscalls, sys_enter_connect)
         p.addr = sin.sin_addr;
         p.has_addr = 1;
     }
-    u64 id = bpf_get_current_pid_tgid();
-    pending.update(&id, &p);
+    save_pending(&p);
     return 0;
 }
 
 // --- exit handlers: every sys_exit_* tracepoint carries the same "ret"
 // field regardless of syscall, so one macro covers all of them ---
 
+static __always_inline int submit_pending(s64 ret)
+{
+    u64 id = bpf_get_current_pid_tgid();
+    struct pending_t *p = pending.lookup(&id);
+    if (!p)
+        return 0;
+    struct event_t e = {};
+    e.ts_ns = bpf_ktime_get_ns();
+    e.pid = id >> 32;
+    __builtin_memcpy(e.comm, p->comm, sizeof(e.comm));
+    __builtin_memcpy(e.syscall_name, p->syscall_name, sizeof(e.syscall_name));
+    __builtin_memcpy(e.target, p->target, sizeof(e.target));
+    e.category = p->category;
+    e.port = p->port;
+    e.addr = p->addr;
+    e.has_addr = p->has_addr;
+    e.ret = ret;
+    events.ringbuf_output(&e, sizeof(e), 0);
+    pending.delete(&id);
+    return 0;
+}
+
 #define TRACE_EXIT(NAME) \
 TRACEPOINT_PROBE(syscalls, sys_exit_##NAME) \
 { \
-    u64 id = bpf_get_current_pid_tgid(); \
-    struct pending_t *p = pending.lookup(&id); \
-    if (!p) \
-        return 0; \
-    struct event_t e = {}; \
-    e.ts_ns = bpf_ktime_get_ns(); \
-    e.pid = id >> 32; \
-    __builtin_memcpy(e.comm, p->comm, sizeof(e.comm)); \
-    __builtin_memcpy(e.syscall_name, p->syscall_name, sizeof(e.syscall_name)); \
-    __builtin_memcpy(e.target, p->target, sizeof(e.target)); \
-    e.category = p->category; \
-    e.port = p->port; \
-    e.addr = p->addr; \
-    e.has_addr = p->has_addr; \
-    e.ret = args->ret; \
-    events.ringbuf_output(&e, sizeof(e), 0); \
-    pending.delete(&id); \
-    return 0; \
+    return submit_pending(args->ret); \
 }
 
 TRACE_EXIT(open)
@@ -370,7 +379,7 @@ TRACE_EXIT(connect)
 
 
 class EBPFObserver:
-    """Production substrate observer: host-side eBPF tracepoints scoped to
+    """Host-side eBPF tracepoints scoped to
     the traced process's cgroup.
 
     Unlike StraceObserver, capture must be attached *before* the traced
@@ -382,9 +391,9 @@ class EBPFObserver:
     Known limitation, documented rather than hidden: there is an
     unavoidable window between the container starting and attach()
     resolving its cgroup id and loading the program during which syscalls
-    are not observed. For the PoC's scenario set this window is far
-    shorter than the time the harness takes to reach its first mediated
-    action, but it is a real gap and should be closed (e.g. by creating
+    are not observed. The scripted harness waits for a mediated response
+    before reaching its direct probes, but startup syscalls can be missed.
+    This gap should be closed (e.g. by creating
     the cgroup before starting the traced process) before this is relied
     on for anything adversarial. See docs/RFC-002-architecture-v2.md #4.
     """
@@ -409,7 +418,7 @@ class EBPFObserver:
         from bcc import BPF  # lazy: only required when actually attaching
 
         cgroup_id = cgroup_id_for_pid(target.pid)
-        self._bpf = BPF(text=_BPF_PROGRAM)
+        self._bpf = BPF(text=_BPF_PROGRAM.encode())
         self._bpf["target_cgroup"][ctypes.c_int(0)] = ctypes.c_uint64(cgroup_id)
         self._bpf["events"].open_ring_buffer(self._handle_event)
 

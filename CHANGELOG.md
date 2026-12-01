@@ -5,22 +5,21 @@ All notable changes to AI Sandbox Runtime are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v0.1.0]
 
-Implements the first four items of RFC-002's sequencing
-(docs/RFC-002-architecture-v2.md #14): separating observation from
-enforcement (a production-path eBPF observer alongside the existing
-strace observer, behind a shared interface), defining the
-isolation-backend interface the observer split was a prerequisite for,
-adding standards-based, externally-verifiable provenance/attestation
-exports alongside the existing bespoke graph, and defining the
-policy-decision-point interface the roadmap's OPA/Cedar adapters need to
-actually be adapters rather than bespoke integrations. Also starts the
-v0.5 "Tool and MCP" roadmap milestone: an MCP gateway
-(see docs/superpowers/specs/2026-08-06-mcp-gateway-design.md) and, on
-top of it, a tool sandbox for schema validation and secret-pattern
-content scanning (see
-docs/superpowers/specs/2026-08-06-tool-sandbox-design.md).
+The proof of concept includes Python tool mediation, an MCP gateway, a
+TypeScript client, and separate scripted checks for offline mediation and
+live Docker and eBPF behavior.
+
+### Release verification
+
+- Root-level `make demo` provisions a virtual environment and checks the
+  scripted tool decisions, declared provenance, risk verdicts, and audit
+  chains.
+- CI runs Python and TypeScript tests on pushes and pull requests. The
+  privileged eBPF job uses the host's BCC bindings from a virtual environment.
+- Software ships under Apache-2.0. The README and security policy describe
+  evaluation scope and private vulnerability reporting.
 
 ### Added
 - `Observer` protocol + `ObserveTarget` (`asr/observer.py`); `StraceObserver`
@@ -84,8 +83,8 @@ docs/superpowers/specs/2026-08-06-tool-sandbox-design.md).
   `summary.denied` (which stay a pure reflection of policy decisions).
   No changes to `mediator.py`/`permission.py`.
 - `asr mcp --sticky-taint` (`build_server(..., sticky_taint=True)`, default
-  off): opt-in session-scoped taint propagation so PAAC catches indirect
-  prompt injection for real MCP clients that don't set `derived_from`. The
+  off): opt-in session-scoped taint propagation for MCP clients that omit
+  `derived_from`. The
   gateway injects the session's last untrusted event id as a synthetic
   `derived_from`; the mediator's existing `_input_taint()` does the rest.
   No changes to `mediator.py`/`permission.py`; default off preserves
@@ -122,12 +121,8 @@ docs/superpowers/specs/2026-08-06-tool-sandbox-design.md).
   behavioral parity.
 
 ### Known limitations
-- `EBPFObserver`'s BPF program has not been loaded against a real kernel
-  yet -- see poc/docs/poc-design.md's "Honest limitations" and the new
-  `integration-ebpf` CI job (`continue-on-error` until it's been observed
-  passing at least once). Everything around it (capability detection,
-  cgroup-id resolution, decode logic) is tested with real inputs; the
-  kernel-side tracepoint program itself is not.
+- The eBPF observer attaches after the container starts, so it can miss
+  startup syscalls. The privileged CI job covers the live scenario.
 - `attest_sigstore.sign_statement()`'s call against the `sigstore` package
   has likewise not been exercised against a real install (no OIDC
   identity was available in the environment it was written in). Needs a
@@ -135,9 +130,8 @@ docs/superpowers/specs/2026-08-06-tool-sandbox-design.md).
 
 ## [v0.1.0-poc] - PoC
 
-First proof of concept. Proves the runtime can isolate an AI agent at two
-layers (mediation + substrate) and detect indirect prompt injection via
-provenance.
+First proof of concept. It exercises tool mediation, declared provenance,
+and specific Docker controls with a scripted scenario.
 
 ### Added
 - Default-deny policy engine with glob matching and explicit-deny precedence.
@@ -165,4 +159,4 @@ provenance.
 - Declared (`derived_from`) provenance propagation, not automatic taint.
 - "Agent" is a scripted harness, not a real LLM.
 
-[Unreleased]: https://github.com/<org>/ai-sandbox-runtime/compare/v0.1.0-poc...HEAD
+[v0.1.0]: https://github.com/asroryandesfar-art/ai-sandbox-runtime/compare/v0.1.0-poc...v0.1.0
