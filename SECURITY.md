@@ -1,51 +1,38 @@
 # Security Policy
 
-AI Sandbox Runtime is a security project. We take vulnerabilities in the
-runtime itself seriously and welcome responsible disclosure.
+AI Sandbox Runtime v0.1.0 is a proof of concept intended for evaluation.
+Report issues against the latest release or `main` and include the exact
+version or commit tested.
 
-## Supported versions
+## Report a vulnerability privately
 
-Security fixes are applied to the latest released version. The PoC
-(`v0.1.0-poc`) is a proof of concept for review and is **not** intended for
-production use.
+Email the maintainer using the public email address on the
+[repository owner's GitHub profile](https://github.com/asroryandesfar-art).
+Please keep vulnerability details out of public issues and pull requests while
+the report is being investigated.
 
-| Version | Supported |
-|---------|-----------|
-| latest  | yes       |
-| `v0.1.0-poc` | design review only |
-
-## Reporting a vulnerability
-
-**Do not open a public GitHub issue for security vulnerabilities.**
-
-Instead, please report privately:
-
-1. Open a private security advisory via GitHub's
-   **Report a vulnerability** feature (Security tab → Advisories), **or**
-2. Email the maintainers at `security@<project-domain>` with a description,
-   reproduction steps, and impact assessment.
-
-You will receive an acknowledgement within 72 hours. We will coordinate a fix
-and disclosure timeline with you and credit responsible reporters.
+Include the affected commit, platform, steps to reproduce with synthetic data,
+the expected and actual behavior, and the impact. Share only redacted logs and
+omit credentials, personal data, and production data.
 
 ## Scope
 
-In scope: vulnerabilities in the runtime's mediation, policy, permission,
-provenance, audit, or isolation-substrate code that allow an agent to exceed
-its declared authority or to tamper with audit logs.
+Reports are welcome for policy bypass in mediated tools, unintended file
+access, MCP gateway authorization behavior, incorrect declared provenance,
+audit integrity issues, and escapes from the provided Docker configuration.
+The evaluation assumes a trusted host, kernel, and Docker daemon.
 
-Out of scope (by design, documented in the threat model): defense against a
-malicious host, host-kernel 0-days, and model alignment.
+## Known limitations
 
-## Hardening status (PoC)
-
-Known limitations that are **explicitly documented, not claimed as fixed**:
-
-- The observer uses `strace`/ptrace. Production replaces it with eBPF/LSM and
-  denies ptrace to the workload.
-- seccomp uses a **denylist** (ptrace allowed for strace). A full syscall
-  allowlist is planned.
-- Provenance propagation is **declared** (`derived_from`), not automatic
-  byte-level taint.
-- Path-level blocking occurs at the mediation layer; the substrate blocks via
-  read-only mounts, dropped capabilities, and a network namespace.
+- Provenance uses policy-declared sources and event references supplied by the
+  caller. Optional MCP sticky taint applies a session-level label. Automatic
+  byte-level taint tracking is outside the current implementation, and taint
+  alone does not impose a blanket denial.
+- The offline demo replays scripted requests. It does not run a live LLM or
+  exercise kernel isolation.
+- The live mode uses Docker and a seccomp denylist. Strace and eBPF observe
+  selected syscalls, and the boundary depends on the underlying container
+  configuration.
+- The default audit hash chain can detect inconsistencies in the recorded
+  sequence. It has no external anchor against a party that can replace and
+  recompute the entire log.

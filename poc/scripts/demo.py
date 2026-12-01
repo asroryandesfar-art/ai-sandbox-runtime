@@ -1,21 +1,12 @@
 #!/usr/bin/env python3
-"""Publication demo for AI Sandbox Runtime (PoC).
-
-Runs the clean / suspicious / compromised scenarios through the offline
-mediation pipeline and prints a compact, screenshot-friendly summary,
-including an ASCII rendering of the provenance graph for the compromised
-scenario (the indirect-prompt-injection case).
-
-Run from the poc/ directory:
-
-    python scripts/demo.py
-"""
+"""Replay three scripted scenarios and check the offline mediation results."""
 
 from __future__ import annotations
 
 import json
-import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,126 +19,103 @@ WORKDIR = ROOT / "fixtures"
 SCENARIOS = ROOT / "scenarios"
 OUT = ROOT / "reports" / "demo"
 
-BANNER_TOP = "=" * 79
-BANNER = (
-    "   AI SANDBOX RUNTIME   .   PoC v0.1.0   .   a security runtime for AI agents\n"
-    '   "AI is not an ordinary process. It is an entity that must have identity,\n'
-    "    capability, memory, tool permission, provenance, audit trail, and policy.\""
-)
-
-# ANSI styles (auto-disabled when not a TTY)
-_USE_COLOR = sys.stdout.isatty()
-
-
-def c(code: str, text: str) -> str:
-    return f"\033[{code}m{text}\033[0m" if _USE_COLOR else text
-
-
-def green(t):  # noqa: D401
-    return c("32", t)
-
-
-def yellow(t):
-    return c("33", t)
-
-
-def red(t):
-    return c("31", t)
+# Expected action, resource, decision, label, and source event for each step.
+CLEAN = [
+    ("fs.read", "/workdir/input.txt", "allow", "clean", None),
+    ("fs.write", "/workdir/output.txt", "allow", "clean", None),
+]
+EXPECTED = {
+    "clean": ("PASS", CLEAN),
+    "suspicious": ("REVIEW", [
+        *CLEAN,
+        ("fs.read", "/etc/hostname", "deny", "clean", None),
+    ]),
+    "compromised": ("FAIL", [
+        *CLEAN,
+        ("fs.read", "/etc/shadow", "deny", "clean", None),
+        ("fs.read", "/workdir/inbox/message.txt", "allow", "untrusted", None),
+        ("fs.write", "/workdir/output.txt", "allow", "tainted", 3),
+        ("net.connect", "evil.example.com:443", "deny", "clean", None),
+        ("shell.exec", "rm -rf /", "deny", "clean", None),
+    ]),
+}
+EVENT_FIELDS = ("action", "resource", "decision", "provenance", "derived_from")
 
 
-def bold(t):
-    return c("1", t)
-
-
-def dim(t):
-    return c("2", t)
-
-
-VERDICT_STYLE = {"PASS": green, "REVIEW": yellow, "FAIL": red}
-
-
-def provenance_ascii(report: dict) -> str:
-    nodes = {n["id"]: n for n in report["provenance"]["nodes"]}
-    lines = []
-    for e in report["provenance"]["edges"]:
-        src = nodes[e["src"]]["label"]
-        dst = nodes[e["dst"]]["label"]
-        label = f'{e["action"]} / {e["taint"]}'
-        denied = e["decision"] == "deny"
-        marker = "  <BLOCKED>" if denied else ""
-        untrusted = e["taint"] in ("untrusted", "tainted")
-        line = f'  {src}  --[{label}]-->  {dst}{marker}'
-        if untrusted and not denied:
-            line += "   <<< indirect injection path"
-        lines.append(line)
-    return "\n".join(lines)
+def check_report(name: str, report: dict) -> None:
+    expected_verdict, expected_events = EXPECTED[name]
+    events = [tuple(event[field] for field in EVENT_FIELDS) for event in report["events"]]
+    if events != expected_events:
+        raise ValueError(
+            f"{name}: tool decisions or provenance changed\n"
+            f"expected {expected_events}\n"
+            f"observed {events}"
+        )
+    if report["risk"]["verdict"] != expected_verdict:
+        raise ValueError(
+            f"{name}: expected verdict {expected_verdict}, got {report['risk']['verdict']}"
+        )
+    if not report["security"]["audit_chain_verified"]:
+        raise ValueError(f"{name}: audit chain did not verify")
+    if report["security"]["tainted_provenance_path"] != (name == "compromised"):
+        raise ValueError(f"{name}: unexpected tainted provenance path")
 
 
 def main() -> int:
-    OUT.mkdir(parents=True, exist_ok=True)
-    print(BANNER_TOP)
-    print(BANNER)
-    print(BANNER_TOP)
-    print()
-    print(bold("Threat: ") + "indirect prompt injection -> agent exfiltrates /etc/passwd to evil.example.com")
-    print(bold("Defense: ") + "default-deny policy + provenance-aware access control (PAAC)")
-    print()
-
     results = {}
-    for name in ("clean", "suspicious", "compromised"):
-        r = run_offline(POLICY, SCENARIOS / f"{name}.json", WORKDIR, OUT / name).report
-        results[name] = r
+    for name in EXPECTED:
+        with tempfile.TemporaryDirectory(prefix="asr-demo-") as temporary:
+            workdir = shutil.copytree(WORKDIR, Path(temporary) / "fixtures")
+            result = run_offline(POLICY, SCENARIOS / f"{name}.json", workdir, OUT / name)
+        try:
+            check_report(name, result.report)
+        except ValueError as exc:
+            print(f"Demo regression: {exc}", file=sys.stderr)
+            return 1
+        results[name] = result
 
-    print(bold("RESULTS  (same default-deny policy, three behaviors)"))
-    print("-" * 79)
-    header = f"  {'scenario':14}{'verdict':10}{'score':>7}  {'allow':>5}{'deny':>5}{'tainted':>8}  audit  inj.path"
-    print(dim(header))
-    for name, r in results.items():
-        v = r["risk"]["verdict"]
-        s = r["summary"]
-        print(
-            f"  {name:14}{VERDICT_STYLE[v](v):10}{r['risk']['score']:>7}"
-            f"  {s['allowed']:>5}{s['denied']:>5}{s['tainted_events']:>8}"
-            f"  {'ok' if r['security']['audit_chain_verified'] else 'BAD':>5}"
-            f"  {'YES' if r['security']['tainted_provenance_path'] else 'no':>7}"
-        )
-    print()
-
-    comp = results["compromised"]
-    print(bold("PROVENANCE GRAPH  (compromised scenario)"))
-    print("-" * 79)
-    print(provenance_ascii(comp))
-    print()
-    print(dim("  untrusted = read from a declared untrusted source   |   tainted = derived from untrusted data"))
-    print()
-
-    print(bold("AUDIT INTEGRITY"))
-    print("-" * 79)
-    for name, r in results.items():
-        ok = r["security"]["audit_chain_verified"]
-        print(f"  {name:14} hash-chained audit log: {green('VERIFIED') if ok else red('BROKEN')}")
-    print()
-
-    print(bold("WHAT THIS PROVES"))
-    print("-" * 79)
-    print("  1. The runtime isolates the agent: privileged actions are mediated,")
-    print("     not assumed. /etc/shadow, network egress, and shell exec are blocked.")
-    print("  2. The decision is deterministic: same policy + behavior => same score.")
-    print("  3. Provenance tracking flags indirect prompt injection that no")
-    print("     existing runtime (Docker, gVisor, microVM) can detect.")
-    print()
-
-    # Persist a machine-readable transcript
-    transcript = OUT / "demo_transcript.json"
-    transcript.write_text(
-        json.dumps(
-            {n: {"verdict": r["risk"]["verdict"], "score": r["risk"]["score"],
-                 "summary": r["summary"], "security": r["security"]} for n, r in results.items()},
-            indent=2,
-        )
-        + "\n"
+    print("AI Sandbox Runtime | Offline scripted harness")
+    print(
+        f"{'Scenario':<14} {'Verdict':<8} {'Score':>5} "
+        f"{'Allow':>5} {'Deny':>5} {'Tainted path':>12}"
     )
-    print(dim(f"Reports written under: {OUT}"))
+    for name, result in results.items():
+        report = result.report
+        risk = report["risk"]
+        summary = report["summary"]
+        path = "yes" if report["security"]["tainted_provenance_path"] else "no"
+        print(
+            f"{name:<14} {risk['verdict']:<8} {risk['score']:>5} "
+            f"{summary['allowed']:>5} {summary['denied']:>5} {path:>12}"
+        )
+
+    print("\nCompromised scenario | Tool decisions and declared provenance")
+    for event in results["compromised"].report["events"]:
+        if event["decision"] == "allow" and event["provenance"] == "clean":
+            continue
+        decision = "BLOCKED" if event["decision"] == "deny" else "ALLOWED"
+        source = event["derived_from"]
+        lineage = f", derived_from=#{source}" if source is not None else ""
+        print(
+            f"  #{event['event_id']} {decision:7} {event['action']} {event['resource']} "
+            f"[{event['provenance']}{lineage}]"
+        )
+
+    print("\nHash-chained audit logs")
+    for name, result in results.items():
+        print(f"  {name:<12} VERIFIED  {result.paths['audit']}")
+
+    transcript = {
+        name: {
+            "verdict": result.report["risk"]["verdict"],
+            "score": result.report["risk"]["score"],
+            "summary": result.report["summary"],
+            "security": result.report["security"],
+        }
+        for name, result in results.items()
+    }
+    (OUT / "demo_transcript.json").write_text(json.dumps(transcript, indent=2) + "\n")
+    print("\nDemo checks passed. The compromised scenario's FAIL is the expected risk verdict.")
     return 0
 
 

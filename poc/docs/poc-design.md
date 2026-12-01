@@ -3,22 +3,17 @@
 This documents what was **actually built** in `poc/`, how it maps to the ten
 PoC acceptance criteria, and its honest limitations. It is intentionally short.
 
-## What the PoC proves
+## What the PoC exercises
 
-That the Runtime can isolate an AI agent at two independent layers:
-
-1. **Mediation layer (deterministic):** every privileged action the agent
-   attempts is decided by a default-deny policy, recorded in a hash-chained
+1. **Tool mediation:** each tool request sent to the mediator is decided by
+   a default-deny policy, recorded in a hash-chained
    audit log, and reflected in a taint-aware provenance graph and a
    deterministic risk score.
-2. **Substrate layer (real isolation):** the agent runs in a locked-down
+2. **Live Docker mode:** the scripted agent runs in a restricted
    Docker container (`--network=none`, `--read-only`, `--cap-drop=ALL`,
    seccomp denylist, cgroup limits, unprivileged user) and its real syscalls
-   are captured -- by `strace` (dev/demo) or by host-side eBPF (production
-   path, see "Observer modes" below) -- so blocked file/network attempts
-   appear as evidence in the report.
-
-If either layer fails, the other still holds.
+   are observed by `strace` or host-side eBPF. The live reports include
+   evidence of specific blocked attempts from the test scenario.
 
 ## Component map
 
@@ -34,7 +29,7 @@ If either layer fails, the other still holds.
 | `asr/audit.py` | append-only, hash-chained, tamper-detectable log |
 | `asr/risk.py` | deterministic weighted scorer + verdict thresholds |
 | `asr/observer.py` | `Observer` interface + `ObserveTarget` + `StraceObserver` (dev/demo) |
-| `asr/observer_ebpf.py` | `EBPFObserver`: host-side, cgroup-scoped eBPF tracepoints (production path) |
+| `asr/observer_ebpf.py` | `EBPFObserver`: host-side, cgroup-scoped eBPF tracepoints |
 | `asr/isolation.py` | `IsolationBackend` interface (start/pid/stop) every substrate implements |
 | `asr/sandbox.py` | `Sandbox`/`DockerBackend`: the `Lite`-tier `IsolationBackend` implementation (build + locked-down run); `observer_mode` selects whether the container command is strace-wrapped |
 | `asr/reporter.py` / `asr/runtime.py` / `asr/cli.py` | report assembly, orchestration, CLI |
@@ -374,30 +369,21 @@ alone, proving the risk score is meaningful (not a deny-all):
 
 Covered by `tests/test_scenarios.py`.
 
-## Honest limitations (not production)
+## Limitations
 
 - The "agent" is a **scripted harness**, not a real LLM.
 - Provenance propagation is **declared** (`derived_from`), not automatic
-  byte-level taint.
+  byte-level taint. An allowed operation can remain allowed when labeled tainted.
+- The offline harness checks tool decisions and reporting in-process. Live
+  Docker integration tests exercise a separate execution path.
 - seccomp uses a **denylist** in both profiles (a full syscall allowlist is
   future work); `deny.json` intentionally allows `ptrace` for strace mode,
   `deny-ebpf.json` denies it (and `bpf`/`perf_event_open`) since eBPF mode
   needs none of them.
 - Path-level blocking happens at the mediation layer; the substrate blocks
   via read-only mounts/capabilities/network namespace, not a per-path LSM.
-- **`EBPFObserver` has not been exercised against a real kernel.** It was
-  written in a sandboxed dev environment with `unprivileged_bpf_disabled=2`
-  and no passwordless root, so the BPF program in `observer_ebpf.py` could
-  not actually be loaded there -- only everything around it (capability
-  detection, cgroup-id resolution, the connect() byte-order decode, error
-  paths) is unit-tested with real inputs. `check_capability()` correctly
-  reports "unavailable" on that dev host and on this project's own
-  `unit`/`integration` CI jobs, so the observer degrades to an honest error
-  rather than a silent wrong answer; the CI workflow's `integration-ebpf`
-  job is where this is meant to get real, privileged verification (see
-  docs/RFC-002-architecture-v2.md #4 and its "Compatibility" section), and
-  is marked `continue-on-error` until that verification has actually
-  happened at least once.
+- The live eBPF test runs in the privileged `integration-ebpf` CI job.
+  Results depend on the Linux kernel, BCC bindings, and runner privileges.
 - There is a small, documented capture-start race in `EBPFObserver.attach()`
   between the container starting and the BPF program attaching (unlike
   strace, which starts capturing as part of the container's own command).
