@@ -1,13 +1,12 @@
-"""Unit tests for SandboxConfig / Sandbox command construction.
-
-These do not touch Docker (unlike test_sandbox.py's integration tests) --
-_run_args() only builds an argv list, so it's testable everywhere.
-"""
+"""Unit tests for Docker command construction and startup handling."""
 
 from pathlib import Path
+from subprocess import CompletedProcess
+from unittest.mock import Mock
 
 import pytest
 
+from asr import sandbox
 from asr.sandbox import Sandbox, SandboxConfig
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,3 +56,18 @@ def test_unknown_observer_mode_raises():
 def test_seccomp_profile_still_flows_through_for_either_mode():
     args = Sandbox(_cfg(observer_mode="ebpf", seccomp_profile=Path("/x/deny-ebpf.json")))._run_args()
     assert f"seccomp={Path('/x/deny-ebpf.json')}" in args
+
+
+def test_pid_waits_for_the_container_to_start(monkeypatch):
+    instance = Sandbox(_cfg(observer_mode="ebpf"))
+    instance.proc = Mock()
+    instance.proc.poll.return_value = None
+    inspect = Mock(side_effect=[
+        CompletedProcess([], 1, "", "No such object"),
+        CompletedProcess([], 0, "0\n", ""),
+        CompletedProcess([], 0, "1234\n", ""),
+    ])
+    monkeypatch.setattr(sandbox, "_run", inspect)
+
+    assert instance.pid() == 1234
+    assert inspect.call_count == 3

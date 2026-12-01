@@ -38,6 +38,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -128,10 +129,21 @@ class Sandbox:
         (see observer_ebpf.cgroup_id_for_pid). Only meaningful after
         start() and before stop().
         """
-        cp = _run(["docker", "inspect", "--format", "{{.State.Pid}}", self.name])
-        if cp.returncode != 0:
-            raise RuntimeError(f"docker inspect failed for {self.name}:\n{cp.stderr}")
-        return int(cp.stdout.strip())
+        if self.proc is None:
+            raise RuntimeError("container has not been started")
+        command = ["docker", "inspect", "--format", "{{.State.Pid}}", self.name]
+        deadline = time.monotonic() + 5.0
+        while True:
+            # Popen can return before Docker has registered or started the container.
+            result = _run(command, timeout=max(0.1, deadline - time.monotonic()))
+            if result.returncode == 0:
+                pid = int(result.stdout.strip())
+                if pid > 0:
+                    return pid
+            if self.proc.poll() is not None or time.monotonic() >= deadline:
+                detail = result.stderr.strip() or f"Docker reported PID {result.stdout.strip()}"
+                raise RuntimeError(f"container {self.name} did not start: {detail}")
+            time.sleep(0.05)
 
     def start(self) -> subprocess.Popen:
         # The container runs as an unprivileged uid (1000); the bind-mounted
