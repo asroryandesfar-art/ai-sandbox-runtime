@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ai-sandbox-runtime-poc"
 version = "0.1.0"
-description = "Proof of concept: a security runtime that isolates an AI agent in a real sandbox."
+description = "PoC for AI agent tool mediation with declared provenance and an audit trail."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }

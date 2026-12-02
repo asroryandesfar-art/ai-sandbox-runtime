@@ -6,8 +6,8 @@ version or commit tested.
 
 ## Report a vulnerability privately
 
-Email the maintainer using the public email address on the
-[repository owner's GitHub profile](https://github.com/asroryandesfar-art).
+Submit a report through
+[GitHub Private Vulnerability Reporting](https://github.com/asroryandesfar-art/ai-sandbox-runtime/security/advisories/new).
 Please keep vulnerability details out of public issues and pull requests while
 the report is being investigated.
 
