@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from .attest_sigstore import check_capability, sign_statement
+from .policy import Policy, PolicyError
 from .runtime import run_live, run_offline
 from .sandbox import docker_available
 
@@ -89,7 +90,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    try:
+        return _dispatch(args)
+    except PolicyError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
+
+def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "run":
         if args.offline:
             result = run_offline(args.policy, args.scenario, args.workdir, args.out)
@@ -146,10 +154,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "mcp":
-        from .mcp_gateway import build_server
-        from .policy import Policy
-
         policy = Policy.from_file(args.policy)
+        from .mcp_gateway import build_server
+
         server = build_server(
             policy,
             args.workdir,

@@ -121,3 +121,35 @@ jobs:
           cache-dependency-path: poc/pyproject.toml
       - name: Run and check the offline demo
         run: make demo
+
+  demo-isolated:
+    name: Isolation Demo — Docker, mediator bypassed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run the isolated demo
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p poc/reports/isolation-demo
+          make demo-isolated 2>&1 | tee poc/reports/isolation-demo/output.log
+      - name: Check the Docker and probe evidence
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from poc.scripts.demo_isolated import verify_evidence
+
+          report = json.loads(Path("poc/reports/isolation-demo/output.log").read_text())
+          verify_evidence(report)
+          PY
+      - name: Upload the isolation demo output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolation-demo
+          path: poc/reports/isolation-demo/output.log
+          if-no-files-found: error

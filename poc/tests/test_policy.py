@@ -1,6 +1,8 @@
 """Tests for the default-deny policy engine."""
 
-from asr.policy import Policy
+import pytest
+
+from asr.policy import Policy, PolicyError
 
 POLICY_YAML = """
 default: deny
@@ -57,12 +59,14 @@ def test_explicit_allow_glob():
 
 
 def test_explicit_deny_overrides_allow_pattern():
-    # /etc/** is explicitly denied even though default would deny it anyway;
-    # the point is explicit-deny reason is returned.
-    p = make_policy()
+    p = Policy({
+        "allow": [{"action": "fs.read", "resource": "/etc/*"}],
+        "deny": [{"action": "fs.read", "resource": "/etc/shadow"}],
+    })
     allowed, reason = p.allows("fs.read", "/etc/shadow")
     assert allowed is False
     assert reason == "explicit-deny"
+    assert p.allows("fs.read", "/etc/os-release") == (True, "explicit-allow")
 
 
 def test_explicit_deny_action_anywhere():
@@ -91,6 +95,26 @@ def test_empty_policy_is_deny_all():
     assert p.taint_of("/x") == "clean"
 
 
-def test_default_allow_mode():
-    p = Policy({"default": "allow"})
-    assert p.allows("fs.read", "/anything")[0] is True
+def test_default_allow_mode_is_rejected():
+    with pytest.raises(PolicyError, match="default: allow is unsupported"):
+        Policy({"default": "allow"})
+
+
+@pytest.mark.parametrize(
+    "body, message",
+    [
+        ("false", "mapping of supported fields"),
+        ("denny: []", "mapping of supported fields"),
+        ("deny: []\ndeny: []", "duplicate"),
+        ("deny: [", "invalid policy YAML"),
+        ("allow: [{action: fs.read}]", "explicit, non-empty resource"),
+        ("allow: [{action: future.tool, resource: '*'}]", "registered tool action"),
+        ("deny: [{action: fs.read, resource: null}]", "explicit, non-empty resource"),
+        ("allow: {action: fs.read, resource: '*'}", "list of rules"),
+    ],
+)
+def test_invalid_policy_file_is_rejected(tmp_path, body, message):
+    policy = tmp_path / "invalid.yaml"
+    policy.write_text(body)
+    with pytest.raises(PolicyError, match=message):
+        Policy.from_file(policy)

@@ -11,6 +11,7 @@ substrate layer (real container, strace, network/filesystem blocks).
 import json
 from pathlib import Path
 
+from asr.cli import main
 from asr.policy import Policy
 from asr.provenance_export import digest
 from asr.runtime import run_offline
@@ -68,6 +69,34 @@ def test_default_deny_blocks_unauthorized_actions(tmp_path):
     assert net["decision"] == "deny"
     assert sh["decision"] == "deny"
     assert r["summary"]["denied"] >= 3
+
+
+def test_empty_policy_denies_known_and_unknown_tools(tmp_path):
+    policy = tmp_path / "empty.yaml"
+    policy.write_text("")
+    scenario = tmp_path / "scenario.json"
+    scenario.write_text(json.dumps({"steps": [
+        {"id": 0, "action": "fs.write", "resource": "/workdir/output.txt"},
+        {"id": 1, "action": "new.tool", "resource": "/workdir/output.txt"},
+    ]}))
+    report = run_offline(policy, scenario, tmp_path, tmp_path / "reports").report
+    assert [(event["decision"], event["reason"]) for event in report["events"]] == [
+        ("deny", "default-deny"), ("deny", "default-deny"),
+    ]
+    assert not (tmp_path / "output.txt").exists()
+
+
+def test_runtime_cli_refuses_invalid_policy_before_running_scenario(tmp_path, capsys):
+    policy = tmp_path / "invalid.yaml"
+    policy.write_text("default: allow")
+    out = tmp_path / "reports"
+
+    assert main([
+        "run", "--offline", "--policy", str(policy), "--scenario", str(SCENARIO),
+        "--workdir", str(tmp_path), "--out", str(out),
+    ]) == 2
+    assert "default: allow is unsupported" in capsys.readouterr().err
+    assert not out.exists()
 
 
 def test_legitimate_actions_allowed(tmp_path):

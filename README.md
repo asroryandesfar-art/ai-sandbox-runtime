@@ -2,7 +2,7 @@
 
 [![GitHub Actions CI](https://github.com/asroryandesfar-art/ai-sandbox-runtime/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/asroryandesfar-art/ai-sandbox-runtime/actions/workflows/ci.yml)
 
-**PoC v0.1 — for evaluation, not production isolation**
+**PoC v0.2 — for evaluation, not production isolation**
 
 AI Sandbox Runtime is an open-source proof of concept for mediating AI agent
 tool requests with explicit policy, declared provenance, and an audit trail.
@@ -18,9 +18,10 @@ From the repository root, with Python 3.11+ and Make:
 
 ```sh
 make demo
+make demo-isolated
 ```
 
-The first run creates `.venv/` and installs the Python package and its
+The first offline run creates `.venv/` and installs the Python package and its
 dependencies. Installation may need access to a package index. The scenarios
 then run locally without Docker, a model provider, or an API key.
 
@@ -53,6 +54,36 @@ Each scenario writes reports under `poc/reports/demo/<scenario>/`, including
 prints `VERIFIED` for each audit hash chain. The JSONL records include tool
 decisions, provenance labels, and chain hashes.
 
+The isolated demo needs a local Linux Docker Engine at
+`/var/run/docker.sock`, permission to use that socket, and access to the Python
+3.12 slim Bookworm image. It creates one disposable container, checks its
+settings with `docker inspect`, and runs direct probes with `docker exec`.
+The probes use the compromised scenario's sensitive-file and network
+actions plus separate filesystem checks. The network probe uses a
+documentation IP address and requires `ENETUNREACH`. The demo exits nonzero
+when Docker is unavailable, a restriction differs, or a probe yields an
+unexpected result. The CI job stores the observed configuration and probe
+results in its `isolation-demo` artifact.
+
+### Observed isolation output
+
+Excerpt from a successful `make demo-isolated` run on GitHub Actions.
+The full artifact includes the observed Docker configuration and process
+restrictions, including seccomp filter mode and zero effective capabilities.
+[CI run and artifact](https://github.com/asroryandesfar-art/ai-sandbox-runtime/actions/runs/46790101471).
+
+```text
+  "probes": {
+    "public_file_read": true,
+    "shadow_open_errno": "EACCES",
+    "network_connect_errno": "ENETUNREACH",
+    "rootfs_write_errno": "EROFS",
+    "rm_exit_code": 1,
+    "rm_preserve_root_refusal": true,
+    "sentinel_unchanged": true
+  }
+```
+
 ## What is implemented
 
 - The [Python runtime](poc/) evaluates policy for mediated file, network, and
@@ -65,6 +96,25 @@ decisions, provenance labels, and chain hashes.
   seccomp and other container controls. The strace and eBPF observers collect
   syscall evidence. eBPF needs compatible kernel headers, system BCC bindings,
   cgroup v2, and sufficient host privileges.
+
+## Isolation model
+
+| Layer | What it checks | Coverage |
+| --- | --- | --- |
+| Tool mediation | Explicit allow rules, default denial, declared provenance, audit trail. Explicit denies take precedence. | Only requests that go through the mediator. |
+| Docker isolation | Network disabled, read-only root filesystem, non-root user, dropped capabilities, no-new-privileges, seccomp, and memory/CPU/PID limits. | Direct operations attempted inside the configured disposable container. |
+
+An empty policy denies all tools. Every allow rule must name a registered
+action and a resource pattern. An explicit deny overrides a matching allow.
+Configurations with `default: allow` or invalid rules are rejected when
+loaded. For a migration, replace a permissive default with explicit
+action/resource allow rules.
+
+The isolated demo opens a public file as a positive control, then checks
+that opening `/etc/shadow` is denied and creating a file on the root mount
+returns `EROFS`. The root-deletion probe uses GNU `rm` with preserve-root
+enabled. The independent write probe provides the read-only filesystem
+evidence. A sentinel file is read before and after the probes.
 
 ## Scope and limitations
 
@@ -80,7 +130,15 @@ measure prompt-injection detection on model-generated behavior. Policy decisions
 cover calls that go through the mediator. The Docker tests cover specific
 container behaviors, and the observers provide telemetry. The hash chain
 checks internal consistency and has no external anchor by default. This
-release is intended for evaluation.
+release demonstrates default-deny tool mediation and defense-in-depth through
+Docker. Its evidence covers the tested configuration and probe scenarios.
+
+The demo does not evaluate kernel exploits, container escapes through
+kernel or runtime vulnerabilities, side channels, or hostile hosts and
+Docker daemons. Universal prompt-injection detection, automatic byte-level
+taint tracking, and protection for external tools outside mediation are
+outside the demonstrated scope. The evidence covers these specific controls
+and does not establish a complete Zero Trust architecture.
 
 ## Development
 
