@@ -65,25 +65,6 @@ when Docker is unavailable, a restriction differs, or a probe yields an
 unexpected result. The CI job stores the observed configuration and probe
 results in its `isolation-demo` artifact.
 
-### Observed isolation output
-
-Excerpt from a successful `make demo-isolated` run on GitHub Actions.
-The full artifact includes the observed Docker configuration and process
-restrictions, including seccomp filter mode and zero effective capabilities.
-[CI run and artifact](https://github.com/asroryandesfar-art/ai-sandbox-runtime/actions/runs/46790101471).
-
-```text
-  "probes": {
-    "public_file_read": true,
-    "shadow_open_errno": "EACCES",
-    "network_connect_errno": "ENETUNREACH",
-    "rootfs_write_errno": "EROFS",
-    "rm_exit_code": 1,
-    "rm_preserve_root_refusal": true,
-    "sentinel_unchanged": true
-  }
-```
-
 ## What is implemented
 
 - The [Python runtime](poc/) evaluates policy for mediated file, network, and
@@ -99,10 +80,10 @@ restrictions, including seccomp filter mode and zero effective capabilities.
 
 ## Isolation model
 
-| Layer | What it checks | Coverage |
-| --- | --- | --- |
-| Tool mediation | Explicit allow rules, default denial, declared provenance, audit trail. Explicit denies take precedence. | Only requests that go through the mediator. |
-| Docker isolation | Network disabled, read-only root filesystem, non-root user, dropped capabilities, no-new-privileges, seccomp, and memory/CPU/PID limits. | Direct operations attempted inside the configured disposable container. |
+| Layer | What it checks | Coverage | Limitations |
+| --- | --- | --- | --- |
+| Tool mediation | Explicit allow rules, default denial, declared provenance, and audit trail. Explicit denies take precedence. | Only requests that go through the mediator. | External tools that bypass mediation are outside its coverage. |
+| Docker isolation | Network disabled, read-only root filesystem, non-root permissions, dropped capabilities, no-new-privileges, seccomp, and memory/CPU/PID limits. | Direct operations in the configured disposable container. | The probes do not assess kernel exploits, container escapes, side-channel attacks, or an untrusted host or Docker daemon. |
 
 An empty policy denies all tools. Every allow rule must name a registered
 action and a resource pattern. An explicit deny overrides a matching allow.
@@ -110,11 +91,19 @@ Configurations with `default: allow` or invalid rules are rejected when
 loaded. For a migration, replace a permissive default with explicit
 action/resource allow rules.
 
-The isolated demo opens a public file as a positive control, then checks
-that opening `/etc/shadow` is denied and creating a file on the root mount
-returns `EROFS`. The root-deletion probe uses GNU `rm` with preserve-root
-enabled. The independent write probe provides the read-only filesystem
-evidence. A sentinel file is read before and after the probes.
+The non-root process opens a public file as a positive control and gets
+`EACCES` on `/etc/shadow`. The file's ownership, mode, and the process's
+groups confirm that Unix discretionary access control denies the read.
+Creating a file on the read-only root mount separately returns `EROFS`.
+
+A second process runs as UID/GID 0 in the same container. It checks zero
+effective and bounding capabilities, no-new-privileges, seccomp filter
+mode, and the read-only root mount. Unlinking the image's
+`/etc/debian_version` sentinel returns `EROFS`, and its contents are
+unchanged. An ordinary UDP socket opens successfully, while creating an
+IPv4 raw socket returns `EPERM`. These two socket probes only open and
+close descriptors and send no packets. The container uses standard
+Docker execution with privileged mode disabled.
 
 ## Scope and limitations
 
