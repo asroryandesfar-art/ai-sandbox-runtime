@@ -1,6 +1,6 @@
 # Security Policy
 
-AI Sandbox Runtime v0.1.0 is a proof of concept intended for evaluation.
+AI Sandbox Runtime is a proof of concept intended for evaluation.
 Report issues against the latest release or `main` and include the exact
 version or commit tested.
 

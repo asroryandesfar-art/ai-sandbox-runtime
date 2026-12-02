@@ -1,9 +1,12 @@
 PYTHON ?= python3
 DEMO_PYTHON = .venv/bin/python
 
-.PHONY: demo
+.PHONY: demo demo-isolated
 demo: .venv/.demo-installed
 	@$(DEMO_PYTHON) poc/scripts/demo.py
+
+demo-isolated:
+	@$(PYTHON) poc/scripts/demo_isolated.py
 
 $(DEMO_PYTHON):
 	@$(PYTHON) -m venv .venv

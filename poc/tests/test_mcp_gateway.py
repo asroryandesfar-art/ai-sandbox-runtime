@@ -14,6 +14,7 @@ from pathlib import Path
 
 from mcp.shared.memory import create_connected_server_and_client_session
 
+from asr.cli import main
 from asr.mcp_gateway import build_server
 from asr.policy import Policy
 from asr.runtime import run_offline
@@ -33,6 +34,28 @@ async def test_lists_exactly_the_four_expected_tools(tmp_path):
         result = await session.list_tools()
     names = {t.name for t in result.tools}
     assert names == {"fs_read", "fs_write", "net_connect", "shell_exec"}
+
+
+async def test_empty_policy_denies_write_and_gateway_rejects_unregistered_tool(tmp_path):
+    server = build_server(Policy({}), tmp_path, tmp_path / "reports")
+    async with create_connected_server_and_client_session(server) as session:
+        result = await session.call_tool("fs_write", {"resource": "/workdir/output.txt", "content": "test"})
+        unregistered = await session.call_tool("future_tool", {})
+    body = _call_result(result.content[0].text)
+    assert body["decision"] == "deny"
+    assert body["reason"] == "default-deny"
+    assert unregistered.isError is True
+    assert not (tmp_path / "output.txt").exists()
+
+
+def test_mcp_cli_refuses_default_allow_before_starting_server(tmp_path, capsys):
+    policy = tmp_path / "invalid.yaml"
+    policy.write_text("default: allow")
+    out = tmp_path / "reports"
+
+    assert main(["mcp", "--policy", str(policy), "--workdir", str(tmp_path), "--out", str(out)]) == 2
+    assert "default: allow is unsupported" in capsys.readouterr().err
+    assert not out.exists()
 
 
 def _call_result(raw_content_text: str) -> dict:
