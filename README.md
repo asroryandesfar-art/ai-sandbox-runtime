@@ -65,6 +65,25 @@ when Docker is unavailable, a restriction differs, or a probe yields an
 unexpected result. The CI job stores the observed configuration and probe
 results in its `isolation-demo` artifact.
 
+### Observed isolation output
+
+Excerpt from a successful `make demo-isolated` run on GitHub Actions.
+The full artifact includes the observed Docker configuration and process
+restrictions, including seccomp filter mode and zero effective capabilities.
+[CI run and artifact](https://github.com/asroryandesfar-art/ai-sandbox-runtime/actions/runs/46790101471).
+
+```text
+  "probes": {
+    "public_file_read": true,
+    "shadow_open_errno": "EACCES",
+    "network_connect_errno": "ENETUNREACH",
+    "rootfs_write_errno": "EROFS",
+    "rm_exit_code": 1,
+    "rm_preserve_root_refusal": true,
+    "sentinel_unchanged": true
+  }
+```
+
 ## What is implemented
 
 - The [Python runtime](poc/) evaluates policy for mediated file, network, and
@@ -116,10 +135,10 @@ Docker. Its evidence covers the tested configuration and probe scenarios.
 
 The demo does not evaluate kernel exploits, container escapes through
 kernel or runtime vulnerabilities, side channels, or hostile hosts and
-Docker daemons. It does not establish universal prompt-injection detection,
-automatic byte-level taint tracking, or protection for external tools
-outside mediation. The two tests provide evidence for their respective
-controls rather than a Zero Trust architecture guarantee.
+Docker daemons. Universal prompt-injection detection, automatic byte-level
+taint tracking, and protection for external tools outside mediation are
+outside the demonstrated scope. The evidence covers these specific controls
+and does not establish a complete Zero Trust architecture.
 
 ## Development
 
