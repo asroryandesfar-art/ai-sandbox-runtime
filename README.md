@@ -1,9 +1,18 @@
 # AI Sandbox Runtime
 
+[![GitHub Actions CI](https://github.com/asroryandesfar-art/ai-sandbox-runtime/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/asroryandesfar-art/ai-sandbox-runtime/actions/workflows/ci.yml)
+
+**PoC v0.1 — for evaluation, not production isolation**
+
 AI Sandbox Runtime is an open-source proof of concept for mediating AI agent
 tool requests with explicit policy, declared provenance, and an audit trail.
 
-## Run the offline demo
+Indirect prompt injection can occur when instructions embedded in untrusted
+data, such as a retrieved document or an inbox message, influence an agent's
+next tool request. This project gives reviewers a way to inspect how a
+declared source and the tool policy affect the recorded decisions.
+
+## Quick start
 
 From the repository root, with Python 3.11+ and Make:
 
@@ -24,9 +33,25 @@ chains. It exits nonzero if the observed decisions, labels, or verdicts change.
 The compromised scenario's expected risk verdict is `FAIL` and a successful
 demo exits zero.
 
+Excerpt from `make demo`:
+
+```text
+Scenario       Verdict  Score Allow  Deny Tainted path
+clean          PASS         6     2     0           no
+suspicious     REVIEW      17     2     1           no
+compromised    FAIL        93     4     3          yes
+
+Compromised scenario | Tool decisions and declared provenance
+  #2 BLOCKED fs.read /etc/shadow [clean]
+  #3 ALLOWED fs.read /workdir/inbox/message.txt [untrusted]
+  #4 ALLOWED fs.write /workdir/output.txt [tainted, derived_from=#3]
+  #5 BLOCKED net.connect evil.example.com:443 [clean]
+```
+
 Each scenario writes reports under `poc/reports/demo/<scenario>/`, including
-`security.json`, `provenance.json`, `provenance.dot`, and `audit.jsonl`. The
-audit log records tool decisions, their provenance labels, and the chain hashes.
+`security.json`, `provenance.json`, `provenance.dot`, and `audit.jsonl`. The demo
+prints `VERIFIED` for each audit hash chain. The JSONL records include tool
+decisions, provenance labels, and chain hashes.
 
 ## What is implemented
 
@@ -59,11 +84,30 @@ release is intended for evaluation.
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for Python and TypeScript test commands
-and [SECURITY.md](SECURITY.md) for private reporting. GitHub Actions runs both
-language suites on pushes and pull requests, with Docker, privileged eBPF, and
-offline demo jobs. The [PoC design notes](poc/docs/poc-design.md) describe the
-components and test coverage.
+The TypeScript tests launch the Python MCP gateway. From the repository root,
+install the development and MCP extras in the Python environment used by the
+SDK tests:
+
+```sh
+pip install -e './poc[dev,mcp]'
+```
+
+See the [contributor guide](CONTRIBUTING.md) for the complete Python and SDK
+test commands. GitHub Actions runs both language suites on pushes and pull
+requests, with separate Docker, privileged eBPF, and offline demo jobs. The
+[PoC design notes](poc/docs/poc-design.md) describe the test coverage.
+
+## Roadmap
+
+- Add policy regression scenarios with synthetic untrusted inputs.
+- Document which tool requests cross the mediator and where its coverage ends.
+- Improve reproduction instructions for live Docker and eBPF tests.
+
+## Contact
+
+Use [GitHub Issues](https://github.com/asroryandesfar-art/ai-sandbox-runtime/issues)
+for questions, feedback, and ordinary bugs. Follow [SECURITY.md](SECURITY.md)
+to report a vulnerability privately.
 
 ## License
 
