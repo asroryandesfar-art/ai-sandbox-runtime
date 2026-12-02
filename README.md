@@ -65,6 +65,40 @@ when Docker is unavailable, a restriction differs, or a probe yields an
 unexpected result. The CI job stores the observed configuration and probe
 results in its `isolation-demo` artifact.
 
+### Observed isolation output
+
+Excerpt from a successful `make demo-isolated` run. The artifact also
+contains Docker inspect and the non-root process's settings.
+[GitHub Actions run](https://github.com/asroryandesfar-art/ai-sandbox-runtime/actions/runs/46793540214).
+
+```text
+  "probes": {
+    "public_file_read": true,
+    "shadow_dac_restricts_user": true,
+    "shadow_open_errno": "EACCES",
+    "network_connect_errno": "ENETUNREACH",
+    "rootfs_write_errno": "EROFS"
+  },
+  "root_runtime": {
+    "uid": 0,
+    "gid": 0,
+    "no_new_privileges": 1,
+    "seccomp_mode": 2,
+    "effective_capabilities": 0,
+    "bounding_capabilities": 0,
+    "rootfs_read_only": true,
+    "sentinel_on_rootfs": true,
+    "sentinel_mount_read_only": true
+  },
+  "root_probes": {
+    "sentinel_path": "/etc/debian_version",
+    "sentinel_unlink_errno": "EROFS",
+    "sentinel_unchanged": true,
+    "ordinary_socket_created": true,
+    "raw_socket_errno": "EPERM"
+  }
+```
+
 ## What is implemented
 
 - The [Python runtime](poc/) evaluates policy for mediated file, network, and
@@ -122,12 +156,9 @@ checks internal consistency and has no external anchor by default. This
 release demonstrates default-deny tool mediation and defense-in-depth through
 Docker. Its evidence covers the tested configuration and probe scenarios.
 
-The demo does not evaluate kernel exploits, container escapes through
-kernel or runtime vulnerabilities, side channels, or hostile hosts and
-Docker daemons. Universal prompt-injection detection, automatic byte-level
-taint tracking, and protection for external tools outside mediation are
-outside the demonstrated scope. The evidence covers these specific controls
-and does not establish a complete Zero Trust architecture.
+Universal prompt-injection detection and automatic byte-level taint
+tracking are outside the demonstrated scope. The evidence covers the
+specific controls exercised by the probes.
 
 ## Development
 
